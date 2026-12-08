@@ -1,5 +1,5 @@
 Name:           mibuds-controller
-Version:        0.2.0
+Version:        0.2.6
 Release:        1%{?dist}
 Summary:        Linux controller for Redmi Buds 8 Pro
 
@@ -43,6 +43,25 @@ install -m 0644 packaging/mibuds-controller.svg %{buildroot}%{_datadir}/icons/hi
 %{_datadir}/icons/hicolor/scalable/apps/mibuds-controller.svg
 
 %changelog
+* Tue Dec 08 2026 MiBudsController Linux Contributors - 0.2.6-1
+- Add a close button to the mini panel header
+
+* Tue Dec 08 2026 MiBudsController Linux Contributors - 0.2.5-1
+- Return the canonical com.canonical.dbusmenu GetLayout layout (ia{sv}av)
+  so the AppIndicator extension can parse it and open the tray menu
+
+* Tue Dec 08 2026 MiBudsController Linux Contributors - 0.2.4-1
+- Emit standard org.freedesktop.DBus.Properties.PropertiesChanged so tray icons refresh
+- Add battery readouts and noise-control quick actions to the tray menu
+
+* Tue Dec 08 2026 MiBudsController Linux Contributors - 0.2.3-1
+- Register the StatusNotifierItem with org.kde.StatusNotifierWatcher
+- Expose the SNI Menu property and keep Status active so the icon stays visible
+
+* Tue Dec 08 2026 MiBudsController Linux Contributors - 0.2.2-1
+- Add custom title bar minimize button that always hides to tray
+- Restore the main window from the tray reliably on Wayland
+
 * Wed Nov 25 2026 MiBudsController Linux Contributors - 0.2.0-1
 - Add automatic reconnect, system tray, mini panel and autostart
 - Add PipeWire codec status and EasyEffects integration

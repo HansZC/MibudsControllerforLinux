@@ -91,9 +91,29 @@ class GuiTests(unittest.TestCase):
         if self.window.tray is None:
             self.skipTest("System tray unavailable")
         self.window.settings.data["minimize_to_tray"] = True
+        self.window.present()
+        self.assertTrue(self.window.get_visible())
         self.assertTrue(self.window.minimize_on_close())
         self.assertFalse(self.window.get_visible())
         self.window.show_main()
+        self.assertTrue(self.window.get_visible())
+
+    def test_minimize_button_ignores_setting(self) -> None:
+        if self.window.tray is None:
+            self.skipTest("System tray unavailable")
+        self.window.settings.data["minimize_to_tray"] = False
+        self.window.present()
+        self.window._on_minimize_clicked(None)
+        self.assertFalse(self.window.get_visible())
+        self.assertFalse(self.window.minimize_on_close())
+        self.window.show_main()
+        self.assertTrue(self.window.get_visible())
+
+    def test_mini_panel_close_button(self) -> None:
+        self.window.toggle_mini()
+        self.assertTrue(self.window.mini_window.get_visible())
+        self.window.mini_close.emit("clicked")
+        self.assertFalse(self.window.mini_window.get_visible())
 
     def test_page_navigation(self) -> None:
         self.window.stack.set_visible_child_name("sound")

@@ -11,7 +11,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, GLib, Gtk
+from gi.repository import Adw, Gdk, GLib, Gtk
 
 from .bluez import BlueZ, Device, RfcommTransport, find_rfcomm_channel
 from .audio import (
@@ -91,12 +91,15 @@ class ControllerWindow(Adw.ApplicationWindow):
         self.set_default_size(980, 720)
         self.set_size_request(820, 600)
         self.set_icon_name("audio-headphones-symbolic")
+        self.connect("realize", self._on_realize)
         self._install_css()
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.set_content(root)
         header = Adw.HeaderBar()
         header.set_title_widget(self._build_header_title())
+        header.set_show_end_title_buttons(False)
+        header.pack_end(self._build_header_controls())
         root.append(header)
 
         self.banner = Adw.Banner()
@@ -150,6 +153,39 @@ class ControllerWindow(Adw.ApplicationWindow):
         box.append(title)
         box.append(self.header_status)
         return box
+
+    def _build_header_controls(self) -> Gtk.Widget:
+        controls = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        controls.add_css_class("linked")
+        self.minimize_button = Gtk.Button(icon_name="window-minimize-symbolic")
+        self.minimize_button.add_css_class("flat")
+        self.minimize_button.add_css_class("circular")
+        self.minimize_button.set_tooltip_text("隐藏到托盘")
+        self.minimize_button.connect("clicked", self._on_minimize_clicked)
+        self.maximize_button = Gtk.Button(icon_name="window-maximize-symbolic")
+        self.maximize_button.add_css_class("flat")
+        self.maximize_button.add_css_class("circular")
+        self.maximize_button.set_tooltip_text("最大化 / 还原")
+        self.maximize_button.connect("clicked", self._on_maximize_clicked)
+        close = Gtk.Button(icon_name="window-close-symbolic")
+        close.add_css_class("flat")
+        close.add_css_class("circular")
+        close.set_tooltip_text("关闭")
+        close.connect("clicked", lambda _button: self.close())
+        controls.append(self.minimize_button)
+        controls.append(self.maximize_button)
+        controls.append(close)
+        return controls
+
+    def _on_minimize_clicked(self, _button) -> None:
+        if not self._hide_to_tray():
+            self.minimize()
+
+    def _on_maximize_clicked(self, _button) -> None:
+        if self.is_maximized():
+            self.unmaximize()
+        else:
+            self.maximize()
 
     @staticmethod
     def _page(title: str, name: str, icon: str) -> Adw.PreferencesPage:
@@ -331,8 +367,8 @@ class ControllerWindow(Adw.ApplicationWindow):
             subtitle="应用启动后自动连接上次成功使用的耳机",
         )
         self.minimize_row = Adw.SwitchRow(
-            title="最小化到托盘",
-            subtitle="关闭主窗口时保留后台会话；从托盘退出才会结束程序",
+            title="关闭时最小化到托盘",
+            subtitle="最小化按钮始终隐藏到托盘；开启后关闭主窗口也保留后台会话，从托盘退出才会结束程序",
         )
         self.autostart_row = Adw.SwitchRow(
             title="开机自启",
@@ -367,8 +403,19 @@ class ControllerWindow(Adw.ApplicationWindow):
         self.mini_title.add_css_class("title-2")
         self.mini_status = Gtk.Label(label="未连接", xalign=0.0)
         self.mini_status.add_css_class("caption")
-        root.append(self.mini_title)
-        root.append(self.mini_status)
+        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
+        titles.append(self.mini_title)
+        titles.append(self.mini_status)
+        self.mini_close = Gtk.Button(icon_name="window-close-symbolic")
+        self.mini_close.add_css_class("flat")
+        self.mini_close.add_css_class("circular")
+        self.mini_close.set_valign(Gtk.Align.START)
+        self.mini_close.set_tooltip_text("关闭迷你面板")
+        self.mini_close.connect("clicked", lambda _button: self.mini_window.set_visible(False))
+        header.append(titles)
+        header.append(self.mini_close)
+        root.append(header)
 
         batteries = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         self.mini_battery_labels: dict[str, Gtk.Label] = {}
@@ -435,6 +482,9 @@ class ControllerWindow(Adw.ApplicationWindow):
             self.toggle_mini()
         elif action == "reconnect":
             self.reconnect()
+        elif action.startswith("anc:"):
+            if self.client is not None and not self.busy:
+                self._on_anc_clicked(int(action[4:]))
         elif action == "disconnect":
             if self.client is not None and not self.busy:
                 self._on_connect_clicked(None)
@@ -565,14 +615,33 @@ class ControllerWindow(Adw.ApplicationWindow):
         self.mini_window.set_visible(False)
         return True
 
+    def _on_realize(self, _window) -> None:
+        surface = self.get_surface()
+        if surface is not None:
+            surface.connect("notify::state", self._on_surface_state)
+
+    def _on_surface_state(self, surface: Gdk.Surface, _param) -> None:
+        # Wayland 不上报最小化状态，此路径仅对 X11 生效
+        minimized = bool(surface.get_state() & Gdk.ToplevelState.MINIMIZED)
+        if minimized and self.settings.minimize_to_tray and not self.closing:
+            GLib.idle_add(self._hide_to_tray)
+
     def show_main(self) -> None:
+        self.set_visible(True)
+        self.unminimize()
         self.present()
 
+    def _hide_to_tray(self) -> bool:
+        if self.tray is None or self.closing:
+            return False
+        self.set_visible(False)
+        self._append_log("WINDOW hidden to system tray")
+        return True
+
     def minimize_on_close(self) -> bool:
-        if self.settings.minimize_to_tray and self.tray is not None and not self.closing:
-            self.set_visible(False)
-            return True
-        return False
+        if not self.settings.minimize_to_tray:
+            return False
+        return self._hide_to_tray()
 
     def toggle_mini(self) -> None:
         if self.mini_window.get_visible():
@@ -872,6 +941,7 @@ class ControllerWindow(Adw.ApplicationWindow):
         self.syncing = True
         try:
             info = state.get("device_info", {})
+            battery_summary: dict[str, tuple[int, bool] | None] = {}
             if isinstance(info, dict):
                 batteries = info.get("battery", {})
                 if isinstance(batteries, dict):
@@ -884,11 +954,13 @@ class ControllerWindow(Adw.ApplicationWindow):
                             state_label.set_label("充电中" if charging else "未充电")
                             bar.set_value(level)
                             self.mini_battery_labels[key].set_label(f"{level}%")
+                            battery_summary[key] = (level, charging)
                         else:
                             level_label.set_label("--")
                             state_label.set_label("无读数")
                             bar.set_value(0)
                             self.mini_battery_labels[key].set_label("--")
+                            battery_summary[key] = None
                 firmware = info.get("firmware_1")
                 self.firmware_row.set_subtitle(str(firmware or "--"))
                 vid = info.get("vid")
@@ -904,6 +976,9 @@ class ControllerWindow(Adw.ApplicationWindow):
                     RcspAncModes.NOISE_CANCELLING: "降噪已开启",
                     RcspAncModes.TRANSPARENCY: "通透已开启",
                 }[RcspAncModes(mode)])
+            if self.tray is not None:
+                anc = int(mode) if mode in self.anc_buttons else None
+                self.tray.update_details(battery_summary, anc)
             configs = state.get("configs", {})
             low_latency = None
             if isinstance(configs, dict):
