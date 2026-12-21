@@ -8,6 +8,14 @@ Current version: **0.3.1**
 
 中文文档：[README.zh-CN.md](README.zh-CN.md)
 
+## Release highlights (0.3.1)
+
+- **Adaptive ANC**: the Adaptive ANC switch now reads and writes the earbuds' configuration and is verified on Redmi Buds 8 Pro; the duplicate "Smart noise" entry was removed because it aliases Adaptive ANC on tested firmware.
+- **Spatial audio**: a dedicated Spatial audio sub-menu is available under Sound, covering immersive sound, Xiaomi / Dolby audio mode, head tracking, virtual surround and scene rendering. It uses the correct write and readback channels so the interface stays in sync with the earbuds.
+- **UI refinements**: device controls are grouped more clearly, unsupported controls are disabled automatically, and the interface refreshes after each readback.
+- **Arch Linux package**: a prebuilt architecture-independent (`any`) package and PKGBUILD / `.SRCINFO` are available for Arch Linux users.
+- **Experimental ARM64 packages**: ARM64 AppImage and deb builds are published for testing. No real ARM64 Linux device was available, so they have not been verified on physical hardware yet; see [Experimental ARM64 packages](#experimental-arm64-packages).
+
 ## Features
 
 - Localized interface: **English by default**, Simplified Chinese available in Settings (restart required to apply)
@@ -17,7 +25,7 @@ Current version: **0.3.1**
 - Firmware version, VID/PID and RFCOMM channel display
 - Noise cancelling modes: Off / Noise cancelling / Transparency
 - Low latency mode toggle
-- Extra device controls over RCSP: Adaptive ANC and a Spatial audio sub-menu (immersive sound, Xiaomi / Dolby audio mode, head tracking, virtual surround and scene rendering; shown only when the earbuds report them)
+- Extra device controls over RCSP: Adaptive ANC and a Spatial audio sub-menu (immersive sound, Xiaomi / Dolby audio mode, head tracking, virtual surround and scene rendering; verified on Redmi Buds 8 Pro and shown only when the earbuds report them)
 - Automatic reconnect with exponential backoff, connect on startup
 - System tray (StatusNotifierItem + DBusMenu):
   - icon changes with the active noise cancelling mode
@@ -34,7 +42,7 @@ Current version: **0.3.1**
 - RCSP frame / protocol log viewer
 - Demo mode that never connects to or writes real earbuds
 - KDE Plasma integration: the tray uses the native KDE StatusNotifierItem + com.canonical.dbusmenu protocol, desktop entry includes KDE categories and StartupWMClass, and the "System sound settings" action opens `systemsettings multimedia`
-- Packages: AppImage, deb, RPM (with GPG signature and distributed public key)
+- Packages: AppImage, deb, RPM (GPG signed), Arch Linux package (`any`), plus experimental ARM64 AppImage and deb builds
 
 ## Screenshots
 
@@ -69,7 +77,7 @@ Other Xiaomi / Redmi earbuds may support a subset of features. Protocol, firmwar
 - BlueZ Bluetooth service
 - Bluetooth adapter supporting Bluetooth Classic RFCOMM
 - Earbuds already paired through system Bluetooth
-- x86_64 packages
+- x86_64 or ARM64 architecture (x86_64 builds are verified; ARM64 builds are experimental)
 
 > BLE-only adapters cannot be used: the vendor control service is not exposed via plain BLE GATT.
 
@@ -92,10 +100,10 @@ chmod +x MiBudsController-0.3.1-x86_64.AppImage
 ./MiBudsController-0.3.1-x86_64.AppImage
 ```
 
-The AppImage bundles Python, GTK 4, libadwaita and Bluetooth libraries, but still needs a compatible glibc, D-Bus and BlueZ from the host. It was built on Fedora 45; older systems may fail due to the glibc version. An ARM64 build is available as `MiBudsController-0.3.1-aarch64.AppImage`.
+The AppImage bundles Python, GTK 4, libadwaita and Bluetooth libraries, but still needs a compatible glibc, D-Bus and BlueZ from the host. It was built on Fedora 45; older systems may fail due to the glibc version. An experimental ARM64 build is also published as `MiBudsController-0.3.1-aarch64.AppImage`; see [Experimental ARM64 packages](#experimental-arm64-packages).
 
 ### Fedora / RHEL RPM
-Import the signing key first:
+The RPM is GPG signed. If you have the public key file (`mibuds-controller-signing-key.asc`), import it first:
 ```bash
 sudo rpmkeys --import ./mibuds-controller-signing-key.asc
 ```
@@ -113,7 +121,7 @@ EAC41C9F4C8C63F97F98710A7CCBE5B4D4FED2BE
 sudo apt install ./mibuds-controller_0.3.1-1_amd64.deb
 ```
 
-ARM64 users can install `mibuds-controller_0.3.1-1_arm64.deb` instead.
+For ARM64, an experimental `mibuds-controller_0.3.1-1_arm64.deb` build is available; see [Experimental ARM64 packages](#experimental-arm64-packages).
 
 ### Arch Linux
 Install the prebuilt package:
@@ -126,6 +134,18 @@ Or build it from source with the included PKGBUILD:
 cd packaging/arch
 makepkg -si
 ```
+
+The package is architecture-independent (`any`) and can also be installed on Arch Linux ARM systems, subject to the same ARM64 experimental caveat.
+
+### Experimental ARM64 packages
+Experimental ARM64 builds are published on the Releases page:
+
+- `MiBudsController-0.3.1-aarch64.AppImage`
+- `mibuds-controller_0.3.1-1_arm64.deb`
+
+These packages were assembled without access to a physical ARM64 Linux device. They were only smoke-checked under emulation (Python, GTK 4 / libadwaita / Gio imports and package structure), and have **not been tested on real ARM64 hardware**. Bluetooth / BlueZ integration, host library compatibility, tray behavior and real earbud control may differ from the verified x86_64 builds. Feedback and issue reports from ARM64 testers are welcome.
+
+The `noarch` RPM and the `any` Arch Linux package can also be installed on ARM64 systems, with the same caveat that ARM64 runtime behavior is untested on physical hardware.
 
 ### From source
 Fedora:
@@ -146,7 +166,7 @@ Package names and versions may vary between distributions.
 2. Start `mibuds-gui`.
 3. Select the earbuds under "Devices" and click "Connect".
 4. View battery, firmware and noise cancelling state on the device page.
-5. Use "Sound" to toggle low latency and extra device controls.
+5. Use "Sound" to toggle low latency and Adaptive ANC, and open the "Spatial audio" sub-menu for immersive sound, audio mode, head tracking, virtual surround and scene rendering.
 6. Use "Audio" to inspect the PipeWire codec, profile and sample rate, or launch EasyEffects for Linux system EQ.
 7. Use "Settings" to configure auto reconnect, startup connection, minimize to tray, autostart, language, refresh interval, tray battery label, low battery notifications and the local HTTP API.
 
@@ -211,7 +231,7 @@ If SDP fails but the channel is known:
 │   ├── tray.py                # StatusNotifierItem tray and DBusMenu
 │   ├── assets/tray-icons/     # Custom tray icons (hicolor theme) per ANC mode
 │   └── __init__.py            # Version
-├── packaging/                 # Desktop entry, icons, RPM spec and build script
+├── packaging/                 # Desktop entry, icons, Arch PKGBUILD, RPM spec and build script
 ├── tests/                     # Protocol, session, GUI, tray, HTTP API and i18n tests
 ├── docs/screenshots/          # README screenshots
 └── LICENSE                    # MIT
@@ -229,7 +249,9 @@ GUI tests need an available display (`DISPLAY` or `WAYLAND_DISPLAY`) and tray te
 - Global hotkeys are not implemented; on Wayland global shortcuts are restricted. Use the HTTP API together with desktop shortcut tools if needed.
 - The interface is GTK 4 / libadwaita. KDE Plasma integration relies on the native StatusNotifierItem/DBusMenu protocols and desktop entry integration; there is no separate Qt build yet.
 - In-ear detection, gesture configuration and in-device EQ are not exposed by the currently known RCSP implementation; EQ is provided via EasyEffects for Linux system audio.
-- Multi-device profiles, a pairing wizard and ARM64 packages are not included.
+- Multi-device profiles and a pairing wizard are not included.
+- ARM64 packages are experimental: they were built and smoke-tested under emulation but have not been verified on physical ARM64 hardware.
+- "Smart noise" is not exposed separately: on tested firmware it maps to the same configuration as Adaptive ANC (`0x25`).
 
 ## Troubleshooting
 
