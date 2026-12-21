@@ -156,7 +156,7 @@ class ClientTests(unittest.TestCase):
         client.start()
         transport.drop()
         self.assertTrue(disconnected.wait(1))
-        self.assertIn("蓝牙连接已断开", reasons[0])
+        self.assertIn("Bluetooth connection lost", reasons[0])
         client.close()
 
     def test_request_timeout(self) -> None:

@@ -5,6 +5,7 @@ import threading
 import time
 from typing import Callable, Protocol
 
+from .i18n import t
 from .protocol import (
     AUTH_CONFIRM_REQUEST,
     AUTH_CONFIRM_RESPONSE,
@@ -111,13 +112,13 @@ class RcspClient:
                 if source[opcode]:
                     return source[opcode].popleft()
                 if self._reader_error is not None:
-                    raise ProtocolError(f"RFCOMM 读取失败：{self._reader_error}") from self._reader_error
+                    raise ProtocolError(t("RFCOMM read failed: {error}", error=self._reader_error)) from self._reader_error
                 if self._stop.is_set():
-                    raise ProtocolError("连接已关闭")
+                    raise ProtocolError(t("Connection closed"))
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    direction = "耳机主动消息" if inbound else "响应"
-                    raise ProtocolTimeout(f"等待 opcode 0x{opcode:02X} 的{direction}超时")
+                    direction = t("earbud-initiated message") if inbound else t("response")
+                    raise ProtocolTimeout(t("Timed out waiting for {direction} for opcode 0x{opcode:02X}", direction=direction, opcode=opcode))
                 self._condition.wait(remaining)
 
     def _wait_response_or_inbound(self, opcode: int, timeout: float) -> tuple[Frame, str]:
@@ -129,12 +130,12 @@ class RcspClient:
                 if self._inbound[opcode]:
                     return self._inbound[opcode].popleft(), "earbuds"
                 if self._reader_error is not None:
-                    raise ProtocolError(f"RFCOMM 读取失败：{self._reader_error}") from self._reader_error
+                    raise ProtocolError(t("RFCOMM read failed: {error}", error=self._reader_error)) from self._reader_error
                 if self._stop.is_set():
-                    raise ProtocolError("连接已关闭")
+                    raise ProtocolError(t("Connection closed"))
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise ProtocolTimeout(f"等待鉴权确认 0x{opcode:02X} 超时")
+                    raise ProtocolTimeout(t("Timed out waiting for authentication confirmation 0x{opcode:02X}", opcode=opcode))
                 self._condition.wait(remaining)
 
     def authenticate(self) -> str:
@@ -145,7 +146,7 @@ class RcspClient:
         response = self.request(Opcode.AUTH_CHALLENGE, auth_challenge(challenge))
         answer = response.payload[-16:]
         if len(answer) != 16:
-            raise ProtocolError("SAFER+ 响应不足 16 字节")
+            raise ProtocolError(t("SAFER+ response shorter than 16 bytes"))
         expected = safer.compute_challenge_response(challenge)
         if answer != expected:
             self._log_text("AUTH device returned its own challenge; sending computed response")
@@ -203,7 +204,7 @@ class RcspClient:
             try:
                 frame = self.request(Opcode.GET_CONFIG, get_config(int(config_id)))
                 if len(frame.payload) < 3:
-                    raise ProtocolError("GET_CONFIG 响应载荷过短")
+                    raise ProtocolError(t("GET_CONFIG response payload too short"))
                 configs[f"0x{int(config_id):02X}"] = {
                     "reported_id": frame.payload[2],
                     "value": frame.payload[3:].hex(),
@@ -216,12 +217,20 @@ class RcspClient:
     def set_anc_mode(self, mode: int) -> int:
         return self.send_no_wait(Opcode.SET_ANC, encode_set_anc_mode(mode))
 
+    def set_config(self, config_id: int, value: bytes) -> int:
+        return self.send_no_wait(Opcode.SET_CONFIG, encode_set_config(config_id, value))
+
     def set_low_latency(self, enabled: bool) -> int:
-        value = bytes((1 if enabled else 0,))
-        return self.send_no_wait(
-            Opcode.SET_CONFIG,
-            encode_set_config(int(ConfigId.LOW_LATENCY), value),
-        )
+        return self.set_config(int(ConfigId.LOW_LATENCY), bytes((1 if enabled else 0,)))
+
+    def read_config(self, config_id: int) -> dict[str, object]:
+        frame = self.request(Opcode.GET_CONFIG, get_config(int(config_id)))
+        if len(frame.payload) < 3:
+            raise ProtocolError(t("GET_CONFIG response payload too short"))
+        return {
+            "reported_id": frame.payload[2],
+            "value": frame.payload[3:].hex(),
+        }
 
     def listen(self, seconds: float) -> int:
         deadline = time.monotonic() + seconds
@@ -256,10 +265,10 @@ class RcspClient:
                 with self._condition:
                     self._reader_error = exc
                     self._condition.notify_all()
-                self._notify_disconnect(f"RFCOMM 读取失败：{exc}")
+                self._notify_disconnect(t("RFCOMM read failed: {error}", error=exc))
         else:
             if not self._stop.is_set():
-                self._notify_disconnect("蓝牙连接已断开")
+                self._notify_disconnect(t("Bluetooth connection lost"))
         finally:
             with self._condition:
                 self._condition.notify_all()

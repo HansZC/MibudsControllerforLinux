@@ -18,6 +18,13 @@ class Settings:
             "auto_connect": True,
             "minimize_to_tray": True,
             "last_device_address": "",
+            "language": "en",
+            "show_battery_in_tray": True,
+            "low_battery_notify": True,
+            "low_battery_threshold": 20,
+            "refresh_interval": 30,
+            "http_enabled": False,
+            "http_port": 8765,
         }
         self.load()
 
@@ -27,12 +34,19 @@ class Settings:
         except (OSError, ValueError):
             return
         if isinstance(loaded, dict):
-            for key in self.data:
-                if key in loaded:
-                    if isinstance(self.data[key], bool):
-                        self.data[key] = bool(loaded[key])
-                    else:
-                        self.data[key] = str(loaded[key])
+            for key, default in self.data.items():
+                if key not in loaded:
+                    continue
+                value = loaded[key]
+                if isinstance(default, bool):
+                    self.data[key] = bool(value)
+                elif isinstance(default, int):
+                    try:
+                        self.data[key] = int(value)
+                    except (TypeError, ValueError):
+                        pass
+                else:
+                    self.data[key] = str(value)
 
     def save(self) -> None:
         self.config_dir.mkdir(parents=True, exist_ok=True)
@@ -64,6 +78,34 @@ class Settings:
     def last_device_address(self) -> str:
         return str(self.data["last_device_address"])
 
+    @property
+    def language(self) -> str:
+        return str(self.data["language"])
+
+    @property
+    def show_battery_in_tray(self) -> bool:
+        return bool(self.data["show_battery_in_tray"])
+
+    @property
+    def low_battery_notify(self) -> bool:
+        return bool(self.data["low_battery_notify"])
+
+    @property
+    def low_battery_threshold(self) -> int:
+        return int(self.data["low_battery_threshold"])
+
+    @property
+    def refresh_interval(self) -> int:
+        return int(self.data["refresh_interval"])
+
+    @property
+    def http_enabled(self) -> bool:
+        return bool(self.data["http_enabled"])
+
+    @property
+    def http_port(self) -> int:
+        return int(self.data["http_port"])
+
     def set_last_device_address(self, address: str) -> None:
         self.data["last_device_address"] = address
         self.save()
@@ -80,11 +122,15 @@ class Settings:
         self.autostart_path.write_text(
             "[Desktop Entry]\n"
             "Type=Application\n"
-            "Name=小米耳机控制器\n"
+            "Name=MiBuds Controller\n"
+            "Name[zh_CN]=小米耳机控制器\n"
+            "Comment=Linux controller for Xiaomi / Redmi earbuds\n"
             f"Exec={command}\n"
             "Icon=mibuds-controller\n"
             "Terminal=false\n"
             "X-GNOME-Autostart-enabled=true\n"
+            "X-KDE-autostart-after=panel\n"
+            "X-KDE-StartupNotify=false\n"
         )
 
     @property

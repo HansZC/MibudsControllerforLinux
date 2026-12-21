@@ -5,9 +5,11 @@ import json
 import sys
 
 from . import __version__
+from .i18n import set_language, t
 from .bluez import BlueZ, Device, RfcommTransport, find_rfcomm_channel
 from .client import ProtocolError, RcspClient
 from .protocol import CONTROL_SERVICE_UUID
+from .settings import Settings
 
 
 def _select_device(bluez: BlueZ, address: str | None) -> Device:
@@ -20,10 +22,10 @@ def _select_device(bluez: BlueZ, address: str | None) -> Device:
         if device.paired and any(word in device.name.casefold() for word in ("redmi", "xiaomi", "buds"))
     ]
     if not candidates:
-        raise RuntimeError("没有找到已配对的小米/Redmi 耳机；请先配对，或用 --address 指定")
+        raise RuntimeError(t("No paired Xiaomi/Redmi earbuds found; pair one first or pass --address"))
     if len(candidates) > 1:
         choices = ", ".join(f"{device.name} ({device.address})" for device in candidates)
-        raise RuntimeError(f"找到多个候选设备，请用 --address 指定：{choices}")
+        raise RuntimeError(t("Multiple candidates found; pass --address to choose one: {choices}", choices=choices))
     return candidates[0]
 
 
@@ -49,7 +51,7 @@ def command_list(args: argparse.Namespace) -> int:
         ], ensure_ascii=False, indent=2))
         return 0
     if not devices:
-        print("BlueZ 中没有已配对设备")
+        print(t("No paired devices in BlueZ"))
         return 0
     print("NAME\tADDRESS\tSTATE\tCONTROL_SERVICE")
     for device in devices:
@@ -82,10 +84,10 @@ def command_probe(args: argparse.Namespace) -> int:
     bluez = BlueZ()
     device = _select_device(bluez, args.address)
     if not device.paired:
-        raise RuntimeError(f"{device.name} 尚未配对；请先在系统蓝牙中配对")
+        raise RuntimeError(t("{name} is not paired; pair it in system Bluetooth first", name=device.name))
     if args.no_connect:
         if not device.connected:
-            raise RuntimeError(f"{device.name} 当前未连接，且指定了 --no-connect")
+            raise RuntimeError(t("{name} is not connected and --no-connect was specified", name=device.name))
     else:
         device = bluez.ensure_connected(device, timeout=args.timeout)
 
@@ -134,34 +136,35 @@ def command_probe(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="mibuds-probe",
-        description="Linux 小米耳机 RCSP 只读协议探针；不会写入耳机设置",
+        description=t("Read-only RCSP protocol probe for Xiaomi / Redmi earbuds on Linux; never writes earbud settings."),
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
-    parser.add_argument("--verbose", action="store_true", help="输出 RCSP 原始收发帧")
+    parser.add_argument("--verbose", action="store_true", help=t("Print raw RCSP frames"))
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    list_parser = subparsers.add_parser("list", help="列出 BlueZ 已配对设备")
+    list_parser = subparsers.add_parser("list", help=t("List paired BlueZ devices"))
     list_parser.add_argument("--json", action="store_true")
     list_parser.set_defaults(handler=command_list)
 
-    inspect_parser = subparsers.add_parser("inspect", help="查询 fd2d 服务的 RFCOMM 通道")
-    inspect_parser.add_argument("--address", help="蓝牙 MAC 地址")
+    inspect_parser = subparsers.add_parser("inspect", help=t("Look up the RFCOMM channel of the fd2d service"))
+    inspect_parser.add_argument("--address", help=t("Bluetooth MAC address"))
     inspect_parser.add_argument("--json", action="store_true")
     inspect_parser.set_defaults(handler=command_inspect)
 
-    probe_parser = subparsers.add_parser("probe", help="连接、鉴权并只读设备状态")
-    probe_parser.add_argument("--address", help="蓝牙 MAC 地址")
-    probe_parser.add_argument("--channel", type=int, help="手动指定 RFCOMM 通道，跳过 SDP 查询")
-    probe_parser.add_argument("--timeout", type=float, default=5.0, help="单次协议响应超时秒数")
-    probe_parser.add_argument("--listen", type=float, default=0.0, help="状态读取后继续监听通知的秒数")
-    probe_parser.add_argument("--skip-auth", action="store_true", help="跳过 SAFER+ 鉴权，仅用于排查")
-    probe_parser.add_argument("--no-connect", action="store_true", help="不主动连接，只使用系统已连接状态")
+    probe_parser = subparsers.add_parser("probe", help=t("Connect, authenticate and read device state without writing"))
+    probe_parser.add_argument("--address", help=t("Bluetooth MAC address"))
+    probe_parser.add_argument("--channel", type=int, help=t("Manually specify the RFCOMM channel and skip the SDP lookup"))
+    probe_parser.add_argument("--timeout", type=float, default=5.0, help=t("Timeout in seconds for each protocol response"))
+    probe_parser.add_argument("--listen", type=float, default=0.0, help=t("Seconds to keep listening for notifications after reading state"))
+    probe_parser.add_argument("--skip-auth", action="store_true", help=t("Skip SAFER+ authentication (troubleshooting only)"))
+    probe_parser.add_argument("--no-connect", action="store_true", help=t("Do not initiate a connection; use the current system connection state"))
     probe_parser.add_argument("--json", action="store_true")
     probe_parser.set_defaults(handler=command_probe)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
+    set_language(Settings().language)
     parser = build_parser()
     args = parser.parse_args(argv)
     try:

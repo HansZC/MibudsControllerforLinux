@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import socket
 import time
 
+from .i18n import t
 from .protocol import CONTROL_SERVICE_UUID
 
 
@@ -43,7 +44,7 @@ class BlueZ:
         try:
             import dbus
         except ImportError as exc:
-            raise RuntimeError("缺少 dbus-python；Fedora 可安装 python3-dbus") from exc
+            raise RuntimeError(t("dbus-python is missing; on Fedora install python3-dbus")) from exc
         self._dbus = dbus
         self._bus = dbus.SystemBus()
         self._manager = dbus.Interface(
@@ -73,7 +74,7 @@ class BlueZ:
         for device in self.list_devices():
             if device.address.lower() == normalized:
                 return device
-        raise RuntimeError(f"BlueZ 中没有找到设备 {address}；请先在系统蓝牙中配对")
+        raise RuntimeError(t("No BlueZ device found for {address}; pair it in system Bluetooth first", address=address))
 
     def _device_object(self, device: Device):
         return self._bus.get_object("org.bluez", device.path)
@@ -93,8 +94,8 @@ class BlueZ:
                 return current
             time.sleep(0.2)
         if connect_error is not None:
-            raise RuntimeError(f"连接 {device.name} 失败：{connect_error}") from connect_error
-        raise RuntimeError(f"等待 {device.name} 进入连接状态超时")
+            raise RuntimeError(t("Failed to connect to {name}: {error}", name=device.name, error=connect_error)) from connect_error
+        raise RuntimeError(t("Timed out waiting for {name} to connect", name=device.name))
 
 
 def _load_sdp_library():
@@ -102,7 +103,7 @@ def _load_sdp_library():
     try:
         lib = ctypes.CDLL(name)
     except OSError as exc:
-        raise SdpError("找不到 libbluetooth；Fedora 可安装 bluez-libs") from exc
+        raise SdpError(t("Could not find libbluetooth; on Fedora install bluez-libs")) from exc
     list_pointer = ctypes.POINTER(_SdpList)
     lib.sdp_connect.argtypes = [ctypes.POINTER(_Bdaddr), ctypes.POINTER(_Bdaddr), ctypes.c_uint32]
     lib.sdp_connect.restype = ctypes.c_void_p
@@ -143,9 +144,9 @@ def find_rfcomm_channel(
     try:
         address_bytes = bytes.fromhex(address.replace(":", ""))
     except ValueError as exc:
-        raise ValueError(f"无效蓝牙地址：{address}") from exc
+        raise ValueError(t("Invalid Bluetooth address: {address}", address=address)) from exc
     if len(address_bytes) != 6:
-        raise ValueError(f"无效蓝牙地址：{address}")
+        raise ValueError(t("Invalid Bluetooth address: {address}", address=address))
 
     lib = _load_sdp_library()
     remote = _Bdaddr((ctypes.c_uint8 * 6).from_buffer_copy(address_bytes[::-1]))
@@ -157,7 +158,7 @@ def find_rfcomm_channel(
     records = ctypes.POINTER(_SdpList)()
     session = lib.sdp_connect(ctypes.byref(local), ctypes.byref(remote), 1)
     if not session:
-        raise SdpError(f"无法连接 {address} 的 SDP 服务器")
+        raise SdpError(t("Could not connect to the SDP server of {address}", address=address))
     try:
         lib.sdp_uuid16_create(uuid_buffer, int(compact_uuid, 16))
         search = lib.sdp_list_append(None, ctypes.byref(uuid_buffer))
@@ -171,7 +172,7 @@ def find_rfcomm_channel(
         )
         if status < 0:
             error = lib.sdp_get_error(session)
-            raise SdpError(f"SDP 服务查询失败（status={status}, errno={error}）")
+            raise SdpError(t("SDP service lookup failed (status={status}, errno={error})", status=status, error=error))
         channels = []
         node = records
         while node:
@@ -191,7 +192,7 @@ def find_rfcomm_channel(
             lib.sdp_record_free(node.contents.data)
             node = node.contents.next
         if not channels:
-            raise SdpError(f"{service_uuid} 的 SDP 记录中没有找到 RFCOMM 通道")
+            raise SdpError(t("No RFCOMM channel found in the SDP record for {service_uuid}", service_uuid=service_uuid))
         return channels[0]
     finally:
         lib.sdp_list_free(records, None)

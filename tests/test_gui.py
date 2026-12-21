@@ -33,6 +33,8 @@ class GuiTests(unittest.TestCase):
         self.window = ControllerWindow(demo=True, settings_store=Settings())
 
     def tearDown(self) -> None:
+        from mibuds_probe.i18n import set_language
+        set_language("en")
         self.window.shutdown_session()
         self.window.destroy()
         self.environment.stop()
@@ -48,7 +50,7 @@ class GuiTests(unittest.TestCase):
         self.assertFalse(self.window.busy)
 
     def test_demo_state_populates_widgets(self) -> None:
-        self.assertEqual(self.window.header_status.get_label(), "已连接")
+        self.assertEqual(self.window.header_status.get_label(), "Connected")
         self.assertEqual(self.window.battery_widgets["left"][0].get_label(), "86%")
         self.assertFalse(self.window.low_latency_row.get_active())
 
@@ -83,7 +85,7 @@ class GuiTests(unittest.TestCase):
         self.window.settings.data["auto_reconnect"] = True
         self.window._schedule_reconnect("test disconnect")
         self.assertTrue(self.window.retry_pending)
-        self.assertEqual(self.window.connect_button.get_label(), "停止重试")
+        self.assertEqual(self.window.connect_button.get_label(), "Stop retry")
         self.window._cancel_retry()
         self.assertFalse(self.window.retry_pending)
 
@@ -120,6 +122,126 @@ class GuiTests(unittest.TestCase):
         self.assertEqual(self.window.stack.get_visible_child_name(), "sound")
         self.window.stack.set_visible_child_name("log")
         self.assertEqual(self.window.stack.get_visible_child_name(), "log")
+
+    def test_device_controls_round_trip(self) -> None:
+        row = self.window.config_switches["0x25"][0]
+        self.assertTrue(row.get_sensitive())
+        row.set_active(True)
+        self._wait_idle()
+        self.assertEqual(self.window.last_state["configs"]["0x25"]["value"], "01")
+        self.assertTrue(row.get_active())
+        row.set_active(False)
+        self._wait_idle()
+        self.assertEqual(self.window.last_state["configs"]["0x25"]["value"], "00")
+
+    def test_anc_updates_tray_icon(self) -> None:
+        if self.window.tray is None:
+            self.skipTest("System tray unavailable")
+        from mibuds_probe.protocol import RcspAncModes
+        self.assertEqual(self.window.tray._properties["IconName"].unpack(), "mibuds-off-symbolic")
+        self.assertEqual(self.window.tray._properties["XAyatanaLabel"].unpack(), "86/84/65")
+        self.window._on_anc_clicked(int(RcspAncModes.NOISE_CANCELLING))
+        self._wait_idle()
+        self.assertEqual(self.window.tray._properties["IconName"].unpack(), "mibuds-anc-symbolic")
+
+    def test_language_setting_persisted(self) -> None:
+        from mibuds_probe.settings import Settings
+        self.window.language_row.set_selected(1)
+        self.assertEqual(self.window.settings.data["language"], "zh_CN")
+        self.assertEqual(Settings().language, "zh_CN")
+
+    def test_state_poll_refreshes_state(self) -> None:
+        self.window.client.set_anc_mode(2)
+        self.assertTrue(self.window._start_state_poll())
+        deadline = time.monotonic() + 3
+        context = self.GLib.MainContext.default()
+        while time.monotonic() < deadline and self.window.last_state.get("run_info", {}).get("anc_mode") != 2:
+            while context.pending():
+                context.iteration(False)
+            time.sleep(0.01)
+        self.assertEqual(self.window.last_state["run_info"]["anc_mode"], 2)
+        self.assertTrue(self.window.anc_buttons[2].get_active())
+
+    def test_low_battery_notification_sent_once(self) -> None:
+        class FakeApplication:
+            def __init__(self) -> None:
+                self.sent: list[tuple[str, object]] = []
+
+            def send_notification(self, ident: str, notification: object) -> None:
+                self.sent.append((ident, notification))
+
+        created: list[object] = []
+
+        class FakeNotification:
+            def __init__(self, title: str) -> None:
+                self.title = title
+                self.body = ""
+                self.icon = None
+
+            def set_body(self, body: str) -> None:
+                self.body = body
+
+            def set_icon(self, icon: object) -> None:
+                self.icon = icon
+
+        def fake_new(title: str) -> FakeNotification:
+            notification = FakeNotification(title)
+            created.append(notification)
+            return notification
+
+        application = FakeApplication()
+        with patch.object(self.window, "get_application", return_value=application), patch(
+            "mibuds_probe.gui.Gio.Notification.new", side_effect=fake_new
+        ):
+            self.window.settings.data["low_battery_notify"] = True
+            self.window.settings.data["low_battery_threshold"] = 20
+            self.window._low_notified.clear()
+            battery = {"left": (15, False), "right": None, "case": (65, False)}
+            self.window._check_low_battery(battery)
+            self.window._check_low_battery(battery)
+        self.assertEqual(len(application.sent), 1)
+        self.assertEqual(application.sent[0][0], "mibuds-low-battery-left")
+        self.assertEqual(created[0].title, "Low battery")
+        self.assertIn("Left earbud", created[0].body)
+        self.assertIn("15%", created[0].body)
+
+    def test_http_api_end_to_end(self) -> None:
+        import json
+        import socket
+        from urllib.request import Request, urlopen
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        self.window.http_port_spin.set_value(port)
+        self.window.http_row.set_active(True)
+        self.assertIsNotNone(self.window.http_server)
+        try:
+            with urlopen(f"http://127.0.0.1:{port}/status", timeout=3) as response:
+                status = json.loads(response.read().decode())
+            self.assertTrue(status["connected"])
+            self.assertEqual(status["battery"]["left"], [86, True])
+            self.assertEqual(status["anc_mode"], 0)
+            request = Request(
+                f"http://127.0.0.1:{port}/anc",
+                data=json.dumps({"mode": 1}).encode(),
+                method="POST",
+                headers={"Content-Type": "application/json"},
+            )
+            with urlopen(request, timeout=3) as response:
+                self.assertEqual(response.status, 202)
+            deadline = time.monotonic() + 3
+            context = self.GLib.MainContext.default()
+            while time.monotonic() < deadline and (
+                self.window.busy
+                or self.window.last_state.get("run_info", {}).get("anc_mode") != 1
+            ):
+                while context.pending():
+                    context.iteration(False)
+                time.sleep(0.01)
+            self.assertEqual(self.window.last_state["run_info"]["anc_mode"], 1)
+        finally:
+            self.window.http_row.set_active(False)
+        self.assertIsNone(self.window.http_server)
 
 
 if __name__ == "__main__":

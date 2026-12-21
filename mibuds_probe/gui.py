@@ -11,7 +11,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, GLib, Gtk
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
 from .bluez import BlueZ, Device, RfcommTransport, find_rfcomm_channel
 from .audio import (
@@ -23,8 +23,17 @@ from .audio import (
     open_audio_settings,
 )
 from .client import RcspClient
+from .http_api import ControlApiServer
+from .i18n import set_language, t
 from .protocol import RcspAncModes
 from .settings import Settings
+
+CONFIG_CONTROLS = (
+    ("0x25", "Adaptive ANC", "Let the earbuds adjust noise cancelling to your surroundings.", 0x25),
+    ("0x66", "Smart noise", "Automatically adapt noise handling to the environment.", 0x66),
+    ("0x1D", "Spatial audio", "Enable spatial audio rendering.", 0x1D),
+)
+BATTERY_NAMES = {"left": "Left earbud", "right": "Right earbud", "case": "Charging case"}
 
 
 class DemoSession:
@@ -45,7 +54,12 @@ class DemoSession:
                 },
             },
             "run_info": {"anc_mode": int(RcspAncModes.OFF)},
-            "configs": {"0x2F": {"reported_id": 0x2F, "value": "00"}},
+            "configs": {
+                "0x1D": {"reported_id": 0x1D, "value": "00"},
+                "0x25": {"reported_id": 0x25, "value": "00"},
+                "0x2F": {"reported_id": 0x2F, "value": "00"},
+                "0x66": {"reported_id": 0x66, "value": "00"},
+            },
         }
 
     def authenticate(self) -> str:
@@ -58,9 +72,15 @@ class DemoSession:
         self.state["run_info"]["anc_mode"] = mode
         return 0
 
-    def set_low_latency(self, enabled: bool) -> int:
-        self.state["configs"]["0x2F"]["value"] = "01" if enabled else "00"
+    def set_config(self, config_id: int, value: bytes) -> int:
+        self.state["configs"][f"0x{config_id:02X}"] = {
+            "reported_id": config_id,
+            "value": value.hex(),
+        }
         return 0
+
+    def set_low_latency(self, enabled: bool) -> int:
+        return self.set_config(0x2F, bytes((1 if enabled else 0,)))
 
     def close(self) -> None:
         return None
@@ -69,10 +89,12 @@ class DemoSession:
 class ControllerWindow(Adw.ApplicationWindow):
     def __init__(self, demo: bool = False, start_minimized: bool = False, settings_store: Settings | None = None) -> None:
         super().__init__()
+        self.settings = settings_store or Settings()
+        set_language(self.settings.language)
         self.demo = demo
         self.start_minimized = start_minimized
-        self.settings = settings_store or Settings()
         self.tray = None
+        self.http_server: ControlApiServer | None = None
         self.retry_timeout_id = 0
         self.retry_attempt = 0
         self.retry_pending = False
@@ -86,8 +108,15 @@ class ControllerWindow(Adw.ApplicationWindow):
         self.syncing = False
         self.low_latency = False
         self._log_lines = 0
+        self._poll_timer_id = 0
+        self._polling = False
+        self._io_lock = threading.Lock()
+        self._low_notified: set[str] = set()
+        self.config_switches: dict[str, tuple[Adw.SwitchRow, int]] = {}
+        self._config_supported: dict[str, bool] = {}
+        self._language_choices: list[tuple[str, str]] = []
 
-        self.set_title("小米耳机控制器")
+        self.set_title(t("MiBuds Controller"))
         self.set_default_size(980, 720)
         self.set_size_request(820, 600)
         self.set_icon_name("audio-headphones-symbolic")
@@ -130,6 +159,8 @@ class ControllerWindow(Adw.ApplicationWindow):
             self._start_demo()
         else:
             self.refresh_devices()
+        self._schedule_polling()
+        self._start_http_server()
 
     def _install_css(self) -> None:
         provider = Gtk.CssProvider()
@@ -146,9 +177,9 @@ class ControllerWindow(Adw.ApplicationWindow):
 
     def _build_header_title(self) -> Gtk.Widget:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        title = Gtk.Label(label="小米耳机控制器", xalign=0.0)
+        title = Gtk.Label(label=t("MiBuds Controller"), xalign=0.0)
         title.add_css_class("device-title")
-        self.header_status = Gtk.Label(label="未连接", xalign=0.0)
+        self.header_status = Gtk.Label(label=t("Disconnected"), xalign=0.0)
         self.header_status.add_css_class("caption")
         box.append(title)
         box.append(self.header_status)
@@ -160,17 +191,17 @@ class ControllerWindow(Adw.ApplicationWindow):
         self.minimize_button = Gtk.Button(icon_name="window-minimize-symbolic")
         self.minimize_button.add_css_class("flat")
         self.minimize_button.add_css_class("circular")
-        self.minimize_button.set_tooltip_text("隐藏到托盘")
+        self.minimize_button.set_tooltip_text(t("Hide to tray"))
         self.minimize_button.connect("clicked", self._on_minimize_clicked)
         self.maximize_button = Gtk.Button(icon_name="window-maximize-symbolic")
         self.maximize_button.add_css_class("flat")
         self.maximize_button.add_css_class("circular")
-        self.maximize_button.set_tooltip_text("最大化 / 还原")
+        self.maximize_button.set_tooltip_text(t("Maximize / Restore"))
         self.maximize_button.connect("clicked", self._on_maximize_clicked)
         close = Gtk.Button(icon_name="window-close-symbolic")
         close.add_css_class("flat")
         close.add_css_class("circular")
-        close.set_tooltip_text("关闭")
+        close.set_tooltip_text(t("Close"))
         close.connect("clicked", lambda _button: self.close())
         controls.append(self.minimize_button)
         controls.append(self.maximize_button)
@@ -195,12 +226,12 @@ class ControllerWindow(Adw.ApplicationWindow):
         return page
 
     def _build_device_page(self) -> None:
-        page = self._page("设备", "device", "audio-headphones-symbolic")
+        page = self._page(t("Devices"), "device", "audio-headphones-symbolic")
         connection = Adw.PreferencesGroup(
-            title="设备连接",
-            description="通过 BlueZ 发现已配对的小米 / Redmi 耳机。应用连接不会更改系统蓝牙配对。",
+            title=t("Device connection"),
+            description=t("Discover paired Xiaomi / Redmi earbuds through BlueZ. Connecting does not change system Bluetooth pairing."),
         )
-        device_row = Adw.ActionRow(title="耳机")
+        device_row = Adw.ActionRow(title=t("Earbuds"))
         self.device_model = Gtk.StringList()
         self.device_dropdown = Gtk.DropDown(model=self.device_model)
         self.device_dropdown.set_size_request(250, -1)
@@ -208,12 +239,12 @@ class ControllerWindow(Adw.ApplicationWindow):
         device_row.add_suffix(self.device_dropdown)
         connection.add(device_row)
 
-        action_row = Adw.ActionRow(title="会话状态", subtitle="请选择耳机后连接")
+        action_row = Adw.ActionRow(title=t("Session state"), subtitle=t("Select an earbud and connect."))
         self.connection_status_row = action_row
         actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self.refresh_button = Gtk.Button(label="重新扫描")
+        self.refresh_button = Gtk.Button(label=t("Rescan"))
         self.refresh_button.connect("clicked", lambda _button: self.refresh_devices())
-        self.connect_button = Gtk.Button(label="连接")
+        self.connect_button = Gtk.Button(label=t("Connect"))
         self.connect_button.add_css_class("suggested-action")
         self.connect_button.connect("clicked", self._on_connect_clicked)
         actions.append(self.refresh_button)
@@ -222,14 +253,14 @@ class ControllerWindow(Adw.ApplicationWindow):
         connection.add(action_row)
         page.add(connection)
 
-        battery_group = Adw.PreferencesGroup(title="电量", description="左右耳机与充电盒的实时电量")
+        battery_group = Adw.PreferencesGroup(title=t("Battery"), description=t("Live battery levels for both earbuds and the charging case."))
         self.battery_widgets: dict[str, tuple[Gtk.Label, Gtk.Label, Gtk.LevelBar]] = {}
         for key, title, icon in (
-            ("left", "左耳机", "headphones-symbolic"),
-            ("right", "右耳机", "headphones-symbolic"),
-            ("case", "充电盒", "battery-symbolic"),
+            ("left", t("Left earbud"), "headphones-symbolic"),
+            ("right", t("Right earbud"), "headphones-symbolic"),
+            ("case", t("Charging case"), "battery-symbolic"),
         ):
-            row = Adw.ActionRow(title=title, subtitle="实时读数")
+            row = Adw.ActionRow(title=title, subtitle=t("Live reading"))
             row.add_prefix(Gtk.Image.new_from_icon_name(icon))
             suffix = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
             level = Gtk.Label(label="--")
@@ -253,18 +284,18 @@ class ControllerWindow(Adw.ApplicationWindow):
         page.add(battery_group)
 
         noise_group = Adw.PreferencesGroup(
-            title="降噪状态",
-            description="关闭、降噪与通透为同级三选一。修改后会回读耳机状态。",
+            title=t("Noise control"),
+            description=t("Off, Noise cancelling and Transparency are mutually exclusive. The earbuds state is read back after each change."),
         )
-        mode_row = Adw.ActionRow(title="模式")
+        mode_row = Adw.ActionRow(title=t("Mode"))
         modes = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
         modes.add_css_class("linked")
         self.anc_buttons: dict[int, Gtk.ToggleButton] = {}
         first_button = None
         for mode, label in (
-            (int(RcspAncModes.OFF), "关闭"),
-            (int(RcspAncModes.NOISE_CANCELLING), "降噪"),
-            (int(RcspAncModes.TRANSPARENCY), "通透"),
+            (int(RcspAncModes.OFF), t("Off")),
+            (int(RcspAncModes.NOISE_CANCELLING), t("Noise cancelling")),
+            (int(RcspAncModes.TRANSPARENCY), t("Transparency")),
         ):
             button = Gtk.ToggleButton(label=label)
             if first_button is not None:
@@ -277,63 +308,68 @@ class ControllerWindow(Adw.ApplicationWindow):
         self.anc_buttons[int(RcspAncModes.OFF)].set_active(True)
         mode_row.add_suffix(modes)
         noise_group.add(mode_row)
-        self.noise_summary = Adw.ActionRow(title="当前状态", subtitle="环境声已关闭")
+        self.noise_summary = Adw.ActionRow(title=t("Current state"), subtitle=t("Ambient sound off"))
         noise_group.add(self.noise_summary)
         page.add(noise_group)
 
-        info_group = Adw.PreferencesGroup(title="设备信息")
-        self.firmware_row = Adw.ActionRow(title="固件版本", subtitle="--")
+        info_group = Adw.PreferencesGroup(title=t("Device information"))
+        self.firmware_row = Adw.ActionRow(title=t("Firmware version"), subtitle="--")
         self.vidpid_row = Adw.ActionRow(title="VID / PID", subtitle="--")
-        self.channel_row = Adw.ActionRow(title="RFCOMM 通道", subtitle="--")
+        self.channel_row = Adw.ActionRow(title=t("RFCOMM channel"), subtitle="--")
         info_group.add(self.firmware_row)
         info_group.add(self.vidpid_row)
         info_group.add(self.channel_row)
         page.add(info_group)
         self.stack.add_named(page, "device")
         stack_page = self.stack.get_page(page)
-        stack_page.set_title("设备")
+        stack_page.set_title(t("Devices"))
         stack_page.set_icon_name("audio-headphones-symbolic")
 
     def _build_sound_page(self) -> None:
-        page = self._page("音效设置", "sound", "multimedia-volume-control-symbolic")
-        group = Adw.PreferencesGroup(title="声音体验")
+        page = self._page(t("Sound"), "sound", "multimedia-volume-control-symbolic")
+        group = Adw.PreferencesGroup(title=t("Sound experience"))
         self.low_latency_row = Adw.SwitchRow(
-            title="低延迟",
-            subtitle="在游戏音视频同步上提供低延迟体验",
+            title=t("Low latency"),
+            subtitle=t("Reduces audio latency for gaming and video."),
         )
+        self.low_latency_row.set_sensitive(False)
         self.low_latency_row.connect("notify::active", self._on_low_latency_changed)
         group.add(self.low_latency_row)
         page.add(group)
 
-        unavailable = Adw.PreferencesGroup(
-            title="后续版本",
-            description="空间音频、音效模式和自适应听感尚未加入 Linux 首版。",
+        controls = Adw.PreferencesGroup(
+            title=t("Device controls"),
+            description=t("Extra device settings read from and written to the earbuds over RCSP."),
         )
-        placeholder = Adw.ActionRow(title="空间音频", subtitle="计划支持")
-        placeholder.set_sensitive(False)
-        unavailable.add(placeholder)
-        page.add(unavailable)
+        for key, title_key, subtitle_key, config_id in CONFIG_CONTROLS:
+            row = Adw.SwitchRow(title=t(title_key), subtitle=t(subtitle_key))
+            row.set_sensitive(False)
+            row.connect("notify::active", self._on_config_switch_changed, key, config_id)
+            controls.add(row)
+            self.config_switches[key] = (row, config_id)
+            self._config_supported[key] = False
+        page.add(controls)
         self.stack.add_named(page, "sound")
         stack_page = self.stack.get_page(page)
-        stack_page.set_title("音效设置")
+        stack_page.set_title(t("Sound"))
         stack_page.set_icon_name("multimedia-volume-control-symbolic")
 
     def _build_audio_page(self) -> None:
-        page = self._page("音频管理", "audio", "multimedia-volume-control-symbolic")
+        page = self._page(t("Audio"), "audio", "multimedia-volume-control-symbolic")
         group = Adw.PreferencesGroup(
-            title="蓝牙音频",
-            description="编解码器由 BlueZ / PipeWire 协商；当前 RCSP 协议不提供编解码器写入接口。",
+            title=t("Bluetooth audio"),
+            description=t("The codec is negotiated by BlueZ / PipeWire; the current RCSP protocol does not provide a codec write interface."),
         )
-        self.codec_row = Adw.ActionRow(title="当前编解码器", subtitle="--")
-        self.profile_row = Adw.ActionRow(title="音频 Profile", subtitle="--")
-        self.sample_rate_row = Adw.ActionRow(title="采样率 / 声道", subtitle="--")
-        self.audio_format_row = Adw.ActionRow(title="PCM 格式", subtitle="--")
+        self.codec_row = Adw.ActionRow(title=t("Current codec"), subtitle="--")
+        self.profile_row = Adw.ActionRow(title=t("Audio profile"), subtitle="--")
+        self.sample_rate_row = Adw.ActionRow(title=t("Sample rate / channels"), subtitle="--")
+        self.audio_format_row = Adw.ActionRow(title=t("PCM format"), subtitle="--")
         for row in (self.codec_row, self.profile_row, self.sample_rate_row, self.audio_format_row):
             group.add(row)
         actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        refresh = Gtk.Button(label="刷新")
+        refresh = Gtk.Button(label=t("Refresh"))
         refresh.connect("clicked", lambda _button: self.refresh_audio_info())
-        system = Gtk.Button(label="系统声音设置")
+        system = Gtk.Button(label=t("System sound settings"))
         system.connect("clicked", lambda _button: self._open_audio_settings())
         actions.append(refresh)
         actions.append(system)
@@ -341,38 +377,38 @@ class ControllerWindow(Adw.ApplicationWindow):
         page.add(group)
 
         eq_group = Adw.PreferencesGroup(
-            title="均衡器",
-            description="EQ 由 EasyEffects 处理，作用于 Linux 系统音频，不会写入耳机。",
+            title=t("Equalizer"),
+            description=t("EQ is handled by EasyEffects for Linux system audio and is not written to the earbuds."),
         )
-        self.easy_status_row = Adw.ActionRow(title="EasyEffects", subtitle="正在检测")
-        self.easy_button = Gtk.Button(label="启动 EasyEffects")
+        self.easy_status_row = Adw.ActionRow(title="EasyEffects", subtitle=t("Detecting"))
+        self.easy_button = Gtk.Button(label=t("Launch EasyEffects"))
         self.easy_button.connect("clicked", self._on_easyeffects_clicked)
         self.easy_status_row.add_suffix(self.easy_button)
         eq_group.add(self.easy_status_row)
         page.add(eq_group)
         self.stack.add_named(page, "audio")
         stack_page = self.stack.get_page(page)
-        stack_page.set_title("音频管理")
+        stack_page.set_title(t("Audio"))
         stack_page.set_icon_name("multimedia-volume-control-symbolic")
 
     def _build_settings_page(self) -> None:
-        page = self._page("设置", "settings", "preferences-system-symbolic")
-        group = Adw.PreferencesGroup(title="连接与窗口")
+        page = self._page(t("Settings"), "settings", "preferences-system-symbolic")
+        group = Adw.PreferencesGroup(title=t("Connection and window"))
         self.auto_reconnect_row = Adw.SwitchRow(
-            title="自动重连",
-            subtitle="会话中断后按指数退避自动重试，直到成功或手动停止",
+            title=t("Auto reconnect"),
+            subtitle=t("Retry with exponential backoff after a dropped session until it succeeds or is stopped manually."),
         )
         self.auto_connect_row = Adw.SwitchRow(
-            title="启动时连接上次设备",
-            subtitle="应用启动后自动连接上次成功使用的耳机",
+            title=t("Connect to last device on startup"),
+            subtitle=t("Automatically connect to the last successfully used earbuds when the app starts."),
         )
         self.minimize_row = Adw.SwitchRow(
-            title="关闭时最小化到托盘",
-            subtitle="最小化按钮始终隐藏到托盘；开启后关闭主窗口也保留后台会话，从托盘退出才会结束程序",
+            title=t("Minimize to tray on close"),
+            subtitle=t("The minimize button always hides to the tray; when enabled, closing the main window also keeps the background session alive. Quit from the tray to exit."),
         )
         self.autostart_row = Adw.SwitchRow(
-            title="开机自启",
-            subtitle="在当前用户的桌面会话中自动启动，无需 sudo",
+            title=t("Start at login"),
+            subtitle=t("Start automatically in the current user's desktop session without sudo."),
         )
         for row, key in (
             (self.auto_reconnect_row, "auto_reconnect"),
@@ -386,22 +422,89 @@ class ControllerWindow(Adw.ApplicationWindow):
         self.autostart_row.connect("notify::active", self._on_autostart_changed)
         group.add(self.autostart_row)
         page.add(group)
+
+        interface = Adw.PreferencesGroup(title=t("Interface and notifications"))
+        self.language_row = Adw.ComboRow(
+            title=t("Language"),
+            subtitle=t("Changes take effect after restarting the application."),
+        )
+        self._language_choices = [("en", "English"), ("zh_CN", "简体中文"), ("system", t("System language"))]
+        language_model = Gtk.StringList()
+        for _preference, label in self._language_choices:
+            language_model.append(label)
+        self.language_row.set_model(language_model)
+        selected = 0
+        for index, (preference, _label) in enumerate(self._language_choices):
+            if preference == self.settings.language:
+                selected = index
+                break
+        self.syncing = True
+        self.language_row.set_selected(selected)
+        self.syncing = False
+        self.language_row.connect("notify::selected", self._on_language_changed)
+        interface.add(self.language_row)
+
+        self.refresh_spin = Adw.SpinRow.new_with_range(0, 300, 5)
+        self.refresh_spin.set_title(t("Status refresh interval (seconds)"))
+        self.refresh_spin.set_subtitle(t("Poll the earbuds periodically so the tray and window stay up to date. 0 disables background refresh."))
+        self.refresh_spin.set_value(int(self.settings.refresh_interval))
+        self.refresh_spin.connect("notify::value", self._on_refresh_interval_changed)
+        interface.add(self.refresh_spin)
+
+        self.tray_battery_row = Adw.SwitchRow(
+            title=t("Show battery in tray"),
+            subtitle=t("Show reported battery levels next to the tray icon (supported by AppIndicator-based panels)."),
+        )
+        self.tray_battery_row.set_active(self.settings.show_battery_in_tray)
+        self.tray_battery_row.connect("notify::active", self._on_tray_battery_changed)
+        interface.add(self.tray_battery_row)
+
+        self.low_battery_row = Adw.SwitchRow(
+            title=t("Low battery notification"),
+            subtitle=t("Notify when an earbud or the charging case drops below the threshold."),
+        )
+        self.low_battery_row.set_active(self.settings.low_battery_notify)
+        self.low_battery_row.connect("notify::active", self._on_low_battery_notify_changed)
+        interface.add(self.low_battery_row)
+
+        self.low_battery_threshold_spin = Adw.SpinRow.new_with_range(5, 50, 5)
+        self.low_battery_threshold_spin.set_title(t("Low battery threshold (%)"))
+        self.low_battery_threshold_spin.set_value(int(self.settings.low_battery_threshold))
+        self.low_battery_threshold_spin.connect("notify::value", self._on_low_battery_threshold_changed)
+        interface.add(self.low_battery_threshold_spin)
+        page.add(interface)
+
+        automation = Adw.PreferencesGroup(title=t("Automation"))
+        self.http_row = Adw.SwitchRow(
+            title=t("Local HTTP API"),
+            subtitle=t("Expose a JSON API on 127.0.0.1 for scripting and remote control."),
+        )
+        self.http_row.set_active(self.settings.http_enabled)
+        self.http_row.connect("notify::active", self._on_http_enabled_changed)
+        automation.add(self.http_row)
+        self.http_port_spin = Adw.SpinRow.new_with_range(1024, 65535, 1)
+        self.http_port_spin.set_title(t("HTTP port"))
+        self.http_port_spin.set_value(int(self.settings.http_port))
+        self.http_port_spin.connect("notify::value", self._on_http_port_changed)
+        automation.add(self.http_port_spin)
+        page.add(automation)
+
         self.stack.add_named(page, "settings")
         stack_page = self.stack.get_page(page)
-        stack_page.set_title("设置")
+        stack_page.set_title(t("Settings"))
         stack_page.set_icon_name("preferences-system-symbolic")
 
     def _build_mini_panel(self) -> None:
         self.mini_window = Adw.Window(transient_for=self)
-        self.mini_window.set_title("耳机迷你面板")
+        self.mini_window.set_title(t("Earbuds mini panel"))
         self.mini_window.set_default_size(380, 430)
         self.mini_window.set_size_request(340, 380)
         self.mini_window.connect("close-request", self._on_mini_close)
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=16, margin_bottom=16, margin_start=16, margin_end=16)
         self.mini_window.set_content(root)
-        self.mini_title = Gtk.Label(label="小米耳机", xalign=0.0)
+        self.mini_title = Gtk.Label(label=t("Xiaomi earbuds"), xalign=0.0)
         self.mini_title.add_css_class("title-2")
-        self.mini_status = Gtk.Label(label="未连接", xalign=0.0)
+        self.mini_status = Gtk.Label(label=t("Disconnected"), xalign=0.0)
         self.mini_status.add_css_class("caption")
         header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
@@ -411,7 +514,7 @@ class ControllerWindow(Adw.ApplicationWindow):
         self.mini_close.add_css_class("flat")
         self.mini_close.add_css_class("circular")
         self.mini_close.set_valign(Gtk.Align.START)
-        self.mini_close.set_tooltip_text("关闭迷你面板")
+        self.mini_close.set_tooltip_text(t("Close mini panel"))
         self.mini_close.connect("clicked", lambda _button: self.mini_window.set_visible(False))
         header.append(titles)
         header.append(self.mini_close)
@@ -419,7 +522,7 @@ class ControllerWindow(Adw.ApplicationWindow):
 
         batteries = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         self.mini_battery_labels: dict[str, Gtk.Label] = {}
-        for key, title in (("left", "左"), ("right", "右"), ("case", "盒")):
+        for key, title in (("left", t("Left")), ("right", t("Right")), ("case", t("Case"))):
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
             caption = Gtk.Label(label=title)
             caption.add_css_class("caption")
@@ -432,15 +535,15 @@ class ControllerWindow(Adw.ApplicationWindow):
         root.append(batteries)
 
         noise = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        noise.append(Gtk.Label(label="降噪模式", xalign=0.0))
+        noise.append(Gtk.Label(label=t("Noise cancelling"), xalign=0.0))
         modes = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
         modes.add_css_class("linked")
         self.mini_anc_buttons: dict[int, Gtk.ToggleButton] = {}
         first = None
         for mode, label in (
-            (int(RcspAncModes.OFF), "关闭"),
-            (int(RcspAncModes.NOISE_CANCELLING), "降噪"),
-            (int(RcspAncModes.TRANSPARENCY), "通透"),
+            (int(RcspAncModes.OFF), t("Off")),
+            (int(RcspAncModes.NOISE_CANCELLING), t("Noise cancelling")),
+            (int(RcspAncModes.TRANSPARENCY), t("Transparency")),
         ):
             button = Gtk.ToggleButton(label=label)
             if first is not None:
@@ -455,9 +558,9 @@ class ControllerWindow(Adw.ApplicationWindow):
         root.append(noise)
 
         actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        main = Gtk.Button(label="主界面", hexpand=True)
+        main = Gtk.Button(label=t("Main window"), hexpand=True)
         main.connect("clicked", lambda _button: self.show_main())
-        self.mini_disconnect = Gtk.Button(label="断开连接")
+        self.mini_disconnect = Gtk.Button(label=t("Disconnect"))
         self.mini_disconnect.connect("clicked", self._on_connect_clicked)
         actions.append(main)
         actions.append(self.mini_disconnect)
@@ -466,7 +569,7 @@ class ControllerWindow(Adw.ApplicationWindow):
     def _setup_tray(self) -> None:
         try:
             from .tray import TrayService
-            self.tray = TrayService(self._on_tray_action)
+            self.tray = TrayService(self._on_tray_action, show_battery=self.settings.show_battery_in_tray)
             self._append_log("SYSTEM tray available")
         except Exception as exc:
             self.tray = None
@@ -485,6 +588,13 @@ class ControllerWindow(Adw.ApplicationWindow):
         elif action.startswith("anc:"):
             if self.client is not None and not self.busy:
                 self._on_anc_clicked(int(action[4:]))
+        elif action == "low_latency:toggle":
+            if self.client is not None and not self.busy:
+                desired = not self.low_latency
+                if self.low_latency_row.get_active() == desired:
+                    self._on_low_latency_changed(self.low_latency_row, None)
+                else:
+                    self.low_latency_row.set_active(desired)
         elif action == "disconnect":
             if self.client is not None and not self.busy:
                 self._on_connect_clicked(None)
@@ -492,12 +602,35 @@ class ControllerWindow(Adw.ApplicationWindow):
             self.quit_application()
         return False
 
+    def _start_http_server(self) -> None:
+        if self.http_server is not None or not self.settings.http_enabled:
+            return
+        server = ControlApiServer(self, port=self.settings.http_port)
+        try:
+            server.start()
+        except OSError as exc:
+            message = t("HTTP API failed to start: {message}", message=exc)
+            self._append_log(f"SYSTEM {message}")
+            self._show_banner(message)
+            return
+        self.http_server = server
+        self._append_log(f"SYSTEM {t('HTTP API listening on 127.0.0.1:{port}', port=server.port)}")
+
+    def _stop_http_server(self) -> None:
+        if self.http_server is not None:
+            self.http_server.stop()
+            self.http_server = None
+
+    def _restart_http_server(self) -> None:
+        self._stop_http_server()
+        self._start_http_server()
+
     def _build_log_page(self) -> None:
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18, margin_start=18, margin_end=18)
         toolbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        title = Gtk.Label(label="协议日志", xalign=0.0, hexpand=True)
+        title = Gtk.Label(label=t("Protocol log"), xalign=0.0, hexpand=True)
         title.add_css_class("title-2")
-        clear = Gtk.Button(label="清空")
+        clear = Gtk.Button(label=t("Clear"))
         clear.connect("clicked", lambda _button: self._clear_log())
         toolbar.append(title)
         toolbar.append(clear)
@@ -514,7 +647,7 @@ class ControllerWindow(Adw.ApplicationWindow):
         page.append(scroll)
         self.stack.add_named(page, "log")
         stack_page = self.stack.get_page(page)
-        stack_page.set_title("日志")
+        stack_page.set_title(t("Logs"))
         stack_page.set_icon_name("document-open-symbolic")
 
     def refresh_audio_info(self) -> None:
@@ -525,10 +658,10 @@ class ControllerWindow(Adw.ApplicationWindow):
             return
         device = self.device or self._selected_device()
         if device is None:
-            self._show_banner("请先选择耳机，再读取音频信息。")
+            self._show_banner(t("Please select an earbud first, then read audio information."))
             return
         self._run_worker(
-            "正在读取 PipeWire 音频信息",
+            t("Reading PipeWire audio information"),
             lambda: (get_audio_info(device.address), easyeffects_installed()),
             self._apply_audio_info,
         )
@@ -536,7 +669,7 @@ class ControllerWindow(Adw.ApplicationWindow):
     def _apply_audio_info(self, result: tuple[object, bool]) -> None:
         info, easy_installed = result
         if info is None:
-            self.codec_row.set_subtitle("未检测到蓝牙音频输出")
+            self.codec_row.set_subtitle(t("No Bluetooth audio output detected"))
             self.profile_row.set_subtitle("--")
             self.sample_rate_row.set_subtitle("--")
             self.audio_format_row.set_subtitle("--")
@@ -544,30 +677,30 @@ class ControllerWindow(Adw.ApplicationWindow):
             self.codec_row.set_subtitle(str(info.codec))
             self.profile_row.set_subtitle(str(info.profile))
             rate = f"{info.sample_rate / 1000:.1f} kHz" if info.sample_rate else "--"
-            self.sample_rate_row.set_subtitle(f"{rate} / {info.channels or '--'} 声道")
+            self.sample_rate_row.set_subtitle(t("{rate} / {channels} channels", rate=rate, channels=info.channels or "--"))
             self.audio_format_row.set_subtitle(str(info.format))
-        self.easy_status_row.set_subtitle("已安装" if easy_installed else "未安装（可通过 Flatpak 用户级安装）")
-        self.easy_button.set_label("启动 EasyEffects" if easy_installed else "安装 EasyEffects")
+        self.easy_status_row.set_subtitle(t("Installed") if easy_installed else t("Not installed (can be installed per-user via Flatpak)"))
+        self.easy_button.set_label(t("Launch EasyEffects") if easy_installed else t("Install EasyEffects"))
 
     def _open_audio_settings(self) -> None:
         if not open_audio_settings():
-            self._show_banner("无法自动打开系统声音设置，请手动打开桌面环境的音频设置。")
+            self._show_banner(t("Could not open system sound settings automatically; open your desktop audio settings manually."))
 
     def _on_easyeffects_clicked(self, _button) -> None:
         if easyeffects_installed():
             if not launch_easyeffects():
-                self._show_banner("EasyEffects 启动失败，请检查 Flatpak 或应用安装状态。")
+                self._show_banner(t("Failed to launch EasyEffects; check the Flatpak or package installation."))
             return
         if easyeffects_command() is None:
-            self._show_banner("未找到 EasyEffects 或 Flatpak，请先安装 Flatpak。")
+            self._show_banner(t("EasyEffects or Flatpak was not found. Install Flatpak first."))
             return
         dialog = Adw.MessageDialog(
             parent=self,
-            heading="安装 EasyEffects？",
-            body="将通过 Flatpak 从 Flathub 安装 EasyEffects。安装仅影响当前用户，不需要 sudo。",
+            heading=t("Install EasyEffects?"),
+            body=t("EasyEffects will be installed from Flathub through Flatpak. This only affects the current user and does not require sudo."),
         )
-        dialog.add_response("cancel", "取消")
-        dialog.add_response("install", "安装")
+        dialog.add_response("cancel", t("Cancel"))
+        dialog.add_response("install", t("Install"))
         dialog.set_default_response("cancel")
         dialog.set_close_response("cancel")
         dialog.connect("response", self._on_easyeffects_install_response)
@@ -578,7 +711,7 @@ class ControllerWindow(Adw.ApplicationWindow):
         if response != "install":
             return
         self._run_worker(
-            "正在通过 Flatpak 安装 EasyEffects",
+            t("Installing EasyEffects via Flatpak"),
             self._install_easyeffects,
             lambda _result: self.refresh_audio_info(),
         )
@@ -592,7 +725,7 @@ class ControllerWindow(Adw.ApplicationWindow):
             stderr=subprocess.DEVNULL,
             timeout=300,
         )
-        return "EasyEffects 安装完成"
+        return t("EasyEffects installed")
 
     def _on_setting_changed(self, row: Adw.SwitchRow, _param, key: str) -> None:
         self.settings.data[key] = row.get_active()
@@ -609,7 +742,60 @@ class ControllerWindow(Adw.ApplicationWindow):
             self.syncing = True
             row.set_active(False)
             self.syncing = False
-            self._show_banner(f"设置开机自启失败：{exc}")
+            self._show_banner(t("Failed to enable autostart: {exc}", exc=exc))
+
+    def _on_language_changed(self, row: Adw.ComboRow, _param) -> None:
+        if self.syncing:
+            return
+        index = row.get_selected()
+        if 0 <= index < len(self._language_choices):
+            self.settings.data["language"] = self._language_choices[index][0]
+            self.settings.save()
+            self._show_banner(t("Changes take effect after restarting the application."))
+
+    def _on_refresh_interval_changed(self, row: Adw.SpinRow, _param) -> None:
+        if self.syncing:
+            return
+        self.settings.data["refresh_interval"] = int(row.get_value())
+        self.settings.save()
+        self._schedule_polling()
+
+    def _on_tray_battery_changed(self, row: Adw.SwitchRow, _param) -> None:
+        if self.syncing:
+            return
+        self.settings.data["show_battery_in_tray"] = row.get_active()
+        self.settings.save()
+        if self.tray is not None:
+            self.tray.set_show_battery(row.get_active())
+
+    def _on_low_battery_notify_changed(self, row: Adw.SwitchRow, _param) -> None:
+        if self.syncing:
+            return
+        self.settings.data["low_battery_notify"] = row.get_active()
+        self.settings.save()
+        if not row.get_active():
+            self._low_notified.clear()
+
+    def _on_low_battery_threshold_changed(self, row: Adw.SpinRow, _param) -> None:
+        if self.syncing:
+            return
+        self.settings.data["low_battery_threshold"] = int(row.get_value())
+        self.settings.save()
+
+    def _on_http_enabled_changed(self, row: Adw.SwitchRow, _param) -> None:
+        if self.syncing:
+            return
+        self.settings.data["http_enabled"] = row.get_active()
+        self.settings.save()
+        self._restart_http_server()
+
+    def _on_http_port_changed(self, row: Adw.SpinRow, _param) -> None:
+        if self.syncing:
+            return
+        self.settings.data["http_port"] = int(row.get_value())
+        self.settings.save()
+        if self.settings.http_enabled:
+            self._restart_http_server()
 
     def _on_mini_close(self, _window) -> bool:
         self.mini_window.set_visible(False)
@@ -621,7 +807,7 @@ class ControllerWindow(Adw.ApplicationWindow):
             surface.connect("notify::state", self._on_surface_state)
 
     def _on_surface_state(self, surface: Gdk.Surface, _param) -> None:
-        # Wayland 不上报最小化状态，此路径仅对 X11 生效
+        # Wayland does not report the minimized state; this path only works on X11.
         minimized = bool(surface.get_state() & Gdk.ToplevelState.MINIMIZED)
         if minimized and self.settings.minimize_to_tray and not self.closing:
             GLib.idle_add(self._hide_to_tray)
@@ -662,20 +848,20 @@ class ControllerWindow(Adw.ApplicationWindow):
             return
         device = self.device or self._selected_device()
         if device is None:
-            self._show_banner("请先选择需要重连的耳机。")
+            self._show_banner(t("Please select the earbuds to reconnect."))
             return
         self.device = device
         self._cancel_retry()
         if self.client is not None:
             self._run_worker(
-                f"正在重新连接 {device.name}",
+                t("Reconnecting to {name}", name=device.name),
                 lambda: self._reconnect_session(device),
                 self._after_connect,
                 lambda error: self._schedule_reconnect(str(error)),
             )
         else:
             self._run_worker(
-                f"正在连接 {device.name}",
+                t("Connecting to {name}", name=device.name),
                 lambda: self._connect(device),
                 self._after_connect,
                 lambda error: self._schedule_reconnect(str(error)),
@@ -691,7 +877,7 @@ class ControllerWindow(Adw.ApplicationWindow):
         self.device = Device(
             path="/demo/redmi-buds-8-pro",
             address="24:B2:31:96:68:50",
-            name="REDMI Buds 8 Pro（演示）",
+            name=t("REDMI Buds 8 Pro (demo)"),
             connected=True,
             paired=True,
             trusted=True,
@@ -703,11 +889,11 @@ class ControllerWindow(Adw.ApplicationWindow):
         self.last_state = self.client.read_state()
         self._apply_state(self.last_state)
         self._set_connected(True)
-        self.connect_button.set_label("演示已连接")
+        self.connect_button.set_label(t("Demo connected"))
         self.connect_button.set_sensitive(False)
         self.refresh_button.set_sensitive(False)
         self.device_dropdown.set_sensitive(False)
-        self._show_banner("演示模式：所有设置修改仅在本地模拟，不会发送到耳机。")
+        self._show_banner(t("Demo mode: all changes are simulated locally and are not sent to the earbuds."))
         self._append_log("DEMO session ready")
         self._apply_audio_info((AudioInfo(
             sink_id=112,
@@ -724,7 +910,7 @@ class ControllerWindow(Adw.ApplicationWindow):
         if self.demo or self.busy:
             return
         self._run_worker(
-            "正在扫描已配对设备",
+            t("Scanning for paired devices"),
             self._scan_devices,
             self._populate_devices,
         )
@@ -743,7 +929,7 @@ class ControllerWindow(Adw.ApplicationWindow):
         self.device_model = Gtk.StringList()
         self.device_dropdown.set_model(self.device_model)
         for device in devices:
-            state = "已连接" if device.connected else "未连接"
+            state = t("Connected") if device.connected else t("Disconnected")
             self.device_model.append(f"{device.name} · {state} · {device.address}")
         selected_index = 0 if devices else Gtk.INVALID_LIST_POSITION
         if self.settings.last_device_address:
@@ -754,7 +940,7 @@ class ControllerWindow(Adw.ApplicationWindow):
         self.device_dropdown.set_selected(selected_index)
         self.syncing = False
         if not devices:
-            self._show_banner("没有找到已配对的小米 / Redmi 耳机，请先在系统蓝牙中配对。")
+            self._show_banner(t("No paired Xiaomi / Redmi earbuds found. Pair them in system Bluetooth first."))
         elif self.settings.auto_connect and self.client is None and not self.demo:
             GLib.timeout_add(500, self._auto_connect_selected)
 
@@ -787,15 +973,15 @@ class ControllerWindow(Adw.ApplicationWindow):
             return
         if self.retry_pending:
             self._cancel_retry()
-            self._show_banner("已停止自动重试")
+            self._show_banner(t("Automatic retry stopped"))
             return
         if self.client is not None:
             self._cancel_retry()
-            self._run_worker("正在关闭会话", self._disconnect, lambda: self._after_disconnect())
+            self._run_worker(t("Closing session"), self._disconnect, lambda: self._after_disconnect())
             return
         device = self._selected_device()
         if device is None:
-            self._show_banner("请先选择一款已配对耳机。")
+            self._show_banner(t("Select a paired earbud first."))
             return
         self.reconnect()
 
@@ -830,7 +1016,7 @@ class ControllerWindow(Adw.ApplicationWindow):
         self._show_banner("")
         self.refresh_audio_info()
         if self.last_state.get("errors"):
-            self._show_banner("连接成功，但部分状态读取失败；详情请查看协议日志。")
+            self._show_banner(t("Connected, but some state could not be read; check the protocol log for details."))
 
     def _on_session_disconnected(self, reason: str) -> bool:
         if self.closing:
@@ -854,8 +1040,8 @@ class ControllerWindow(Adw.ApplicationWindow):
         self.retry_pending = True
         self.retry_attempt += 1
         delay = min(30, 2 ** min(self.retry_attempt, 5))
-        self._show_banner(f"连接中断：{reason}；{delay} 秒后自动重试（第 {self.retry_attempt} 次）")
-        self.connect_button.set_label("停止重试")
+        self._show_banner(t("Connection lost: {reason}; retrying in {delay} seconds (attempt {attempt}).", reason=reason, delay=delay, attempt=self.retry_attempt))
+        self.connect_button.set_label(t("Stop retry"))
         self.connect_button.set_sensitive(True)
         self.device_dropdown.set_sensitive(True)
         self.retry_timeout_id = GLib.timeout_add_seconds(delay, self._retry_tick)
@@ -870,7 +1056,7 @@ class ControllerWindow(Adw.ApplicationWindow):
         if device is None:
             return False
         self._run_worker(
-            f"正在自动重连 {device.name}",
+            t("Retrying {name}", name=device.name),
             lambda: self._connect(device),
             self._after_connect,
             lambda error: self._schedule_reconnect(str(error)),
@@ -884,7 +1070,7 @@ class ControllerWindow(Adw.ApplicationWindow):
         self.retry_pending = False
         self.retry_attempt = 0
         if not self.busy and self.client is None and not self.demo:
-            self.connect_button.set_label("连接")
+            self.connect_button.set_label(t("Connect"))
             self.connect_button.set_sensitive(True)
 
     def _disconnect(self) -> None:
@@ -907,7 +1093,7 @@ class ControllerWindow(Adw.ApplicationWindow):
             self._restore_anc_button()
             return
         self._run_worker(
-            "正在设置降噪模式",
+            t("Setting noise cancelling mode"),
             lambda: self._write_anc(mode),
             self._apply_state,
             lambda _error: self._apply_state(self.last_state),
@@ -924,7 +1110,7 @@ class ControllerWindow(Adw.ApplicationWindow):
             return
         enabled = self.low_latency_row.get_active()
         self._run_worker(
-            "正在设置低延迟",
+            t("Setting low latency"),
             lambda: self._write_low_latency(enabled),
             self._apply_state,
             lambda _error: self._apply_state(self.last_state),
@@ -936,12 +1122,56 @@ class ControllerWindow(Adw.ApplicationWindow):
         time.sleep(0.3)
         return self.client.read_state()
 
+    def _on_config_switch_changed(self, row: Adw.SwitchRow, _param, key: str, config_id: int) -> None:
+        if self.syncing or self.busy or self.client is None:
+            if self.client is None or self.busy:
+                self._restore_config_switch(key)
+            return
+        enabled = row.get_active()
+        title = row.get_title()
+        self._run_worker(
+            t("Updating {name}", name=title),
+            lambda: self._write_config(config_id, bytes((1 if enabled else 0,))),
+            self._apply_state,
+            lambda _error: self._apply_state(self.last_state),
+        )
+
+    def _restore_config_switch(self, key: str) -> None:
+        if key not in self.config_switches:
+            return
+        row, _config_id = self.config_switches[key]
+        configs = self.last_state.get("configs", {}) if isinstance(self.last_state, dict) else {}
+        value = ""
+        if isinstance(configs, dict):
+            entry = configs.get(key)
+            if isinstance(entry, dict):
+                value = str(entry.get("value", ""))
+        self.syncing = True
+        try:
+            row.set_active(bool(value) and int(value[:2], 16) != 0)
+        finally:
+            self.syncing = False
+
+    def _write_config(self, config_id: int, value: bytes) -> dict[str, object]:
+        assert self.client is not None
+        self.client.set_config(config_id, value)
+        time.sleep(0.3)
+        return self.client.read_state()
+
+    @staticmethod
+    def _config_subtitle(key: str) -> str:
+        for entry_key, _title_key, subtitle_key, _config_id in CONFIG_CONTROLS:
+            if entry_key == key:
+                return t(subtitle_key)
+        return ""
+
     def _apply_state(self, state: dict[str, object]) -> None:
         self.last_state = state
         self.syncing = True
+        battery_summary: dict[str, tuple[int, bool] | None] = {}
+        anc: int | None = None
         try:
             info = state.get("device_info", {})
-            battery_summary: dict[str, tuple[int, bool] | None] = {}
             if isinstance(info, dict):
                 batteries = info.get("battery", {})
                 if isinstance(batteries, dict):
@@ -951,13 +1181,13 @@ class ControllerWindow(Adw.ApplicationWindow):
                             level = int(reading[0])
                             charging = bool(reading[1]) if len(reading) > 1 else False
                             level_label.set_label(f"{level}%")
-                            state_label.set_label("充电中" if charging else "未充电")
+                            state_label.set_label(t("Charging") if charging else t("Not charging"))
                             bar.set_value(level)
                             self.mini_battery_labels[key].set_label(f"{level}%")
                             battery_summary[key] = (level, charging)
                         else:
                             level_label.set_label("--")
-                            state_label.set_label("无读数")
+                            state_label.set_label(t("No reading"))
                             bar.set_value(0)
                             self.mini_battery_labels[key].set_label("--")
                             battery_summary[key] = None
@@ -971,31 +1201,79 @@ class ControllerWindow(Adw.ApplicationWindow):
             if mode in self.anc_buttons:
                 self.anc_buttons[int(mode)].set_active(True)
                 self.mini_anc_buttons[int(mode)].set_active(True)
+                anc = int(mode)
                 self.noise_summary.set_subtitle({
-                    RcspAncModes.OFF: "环境声已关闭",
-                    RcspAncModes.NOISE_CANCELLING: "降噪已开启",
-                    RcspAncModes.TRANSPARENCY: "通透已开启",
+                    RcspAncModes.OFF: t("Ambient sound off"),
+                    RcspAncModes.NOISE_CANCELLING: t("Noise cancelling on"),
+                    RcspAncModes.TRANSPARENCY: t("Transparency on"),
                 }[RcspAncModes(mode)])
-            if self.tray is not None:
-                anc = int(mode) if mode in self.anc_buttons else None
-                self.tray.update_details(battery_summary, anc)
             configs = state.get("configs", {})
             low_latency = None
+            connected_now = self.client is not None
             if isinstance(configs, dict):
                 entry = configs.get("0x2F")
                 if isinstance(entry, dict):
                     value = str(entry.get("value", ""))
                     if value:
                         low_latency = int(value[:2], 16) != 0
+                for key, (row, _config_id) in self.config_switches.items():
+                    entry = configs.get(key)
+                    value = str(entry.get("value", "")) if isinstance(entry, dict) else ""
+                    supported = bool(value)
+                    self._config_supported[key] = supported
+                    row.set_sensitive(supported and connected_now and not self.busy)
+                    if supported:
+                        row.set_subtitle(self._config_subtitle(key))
+                        row.set_active(int(value[:2], 16) != 0)
+                    else:
+                        row.set_subtitle(t("Not supported by this device") if connected_now else self._config_subtitle(key))
+                        row.set_active(False)
+            else:
+                for key, (row, _config_id) in self.config_switches.items():
+                    self._config_supported[key] = False
+                    row.set_sensitive(False)
+                    row.set_subtitle(t("Not supported by this device") if connected_now else self._config_subtitle(key))
+                    row.set_active(False)
             if low_latency is not None:
                 self.low_latency = low_latency
                 self.low_latency_row.set_active(low_latency)
             self.channel_row.set_subtitle(str(self.channel or "--"))
+            if self.tray is not None:
+                self.tray.update_details(battery_summary, anc, low_latency)
+            self._check_low_battery(battery_summary)
         finally:
             self.syncing = False
 
+    def _check_low_battery(self, battery_summary: dict[str, tuple[int, bool] | None]) -> None:
+        if not self.settings.low_battery_notify:
+            self._low_notified.clear()
+            return
+        threshold = self.settings.low_battery_threshold
+        application = self.get_application()
+        for key in ("left", "right", "case"):
+            reading = battery_summary.get(key)
+            if reading is None:
+                self._low_notified.discard(key)
+                continue
+            level, charging = reading
+            if charging or level > threshold:
+                self._low_notified.discard(key)
+                continue
+            if key in self._low_notified:
+                continue
+            self._low_notified.add(key)
+            if application is None:
+                continue
+            notification = Gio.Notification.new(t("Low battery"))
+            notification.set_body(
+                t("{name} battery is at {level}%.", name=t(BATTERY_NAMES[key]), level=int(level))
+            )
+            notification.set_icon(Gio.ThemedIcon.new("battery-caution-symbolic"))
+            application.send_notification(f"mibuds-low-battery-{key}", notification)
+
     def _restore_anc_button(self) -> None:
-        mode = self.last_state.get("run_info", {}).get("anc_mode", 0)
+        run_info = self.last_state.get("run_info", {}) if isinstance(self.last_state, dict) else {}
+        mode = run_info.get("anc_mode", 0) if isinstance(run_info, dict) else 0
         self.syncing = True
         try:
             self.anc_buttons[int(mode)].set_active(True)
@@ -1005,27 +1283,199 @@ class ControllerWindow(Adw.ApplicationWindow):
 
     def _set_connected(self, connected: bool) -> None:
         control_sensitive = connected and not self.busy
-        self.header_status.set_label("已连接" if connected else "未连接")
+        self.header_status.set_label(t("Connected") if connected else t("Disconnected"))
         self.header_status.remove_css_class("status-connected")
         self.header_status.remove_css_class("status-disconnected")
         self.header_status.add_css_class("status-connected" if connected else "status-disconnected")
-        self.connection_status_row.set_subtitle("RCSP 会话已连接" if connected else "请选择耳机后连接")
+        self.connection_status_row.set_subtitle(t("RCSP session connected") if connected else t("Select an earbud and connect."))
         if self.retry_pending and not connected:
-            self.connect_button.set_label("停止重试")
+            self.connect_button.set_label(t("Stop retry"))
         else:
-            self.connect_button.set_label("断开连接" if connected else "连接")
+            self.connect_button.set_label(t("Disconnect") if connected else t("Connect"))
         for button in self.anc_buttons.values():
             button.set_sensitive(control_sensitive)
         for button in self.mini_anc_buttons.values():
             button.set_sensitive(control_sensitive)
         self.low_latency_row.set_sensitive(control_sensitive)
+        for key, (row, _config_id) in self.config_switches.items():
+            row.set_sensitive(control_sensitive and self._config_supported.get(key, False))
         self.mini_disconnect.set_sensitive(connected and not self.busy)
-        self.mini_title.set_label(self.device.name if self.device and connected else "小米耳机")
-        self.mini_status.set_label("已连接" if connected else ("等待自动重连" if self.retry_pending else "未连接"))
+        self.mini_title.set_label(self.device.name if self.device and connected else t("Xiaomi earbuds"))
+        self.mini_status.set_label(t("Connected") if connected else (t("Waiting for reconnect") if self.retry_pending else t("Disconnected")))
         if self.tray is not None:
-            title = self.device.name if self.device and connected else "小米耳机控制器"
-            text = "RCSP 已连接" if connected else ("等待自动重连" if self.retry_pending else "未连接")
+            title = self.device.name if self.device and connected else t("MiBuds Controller")
+            text = t("RCSP connected") if connected else (t("Waiting for reconnect") if self.retry_pending else t("Disconnected"))
             self.tray.update(title, text, connected)
+
+    def _schedule_polling(self) -> None:
+        if self._poll_timer_id:
+            GLib.source_remove(self._poll_timer_id)
+            self._poll_timer_id = 0
+        interval = int(self.settings.data.get("refresh_interval", 0))
+        if interval > 0:
+            self._poll_timer_id = GLib.timeout_add_seconds(interval, self._poll_tick)
+
+    def _poll_tick(self) -> bool:
+        if self.closing:
+            self._poll_timer_id = 0
+            return False
+        self._start_state_poll()
+        return True
+
+    def _start_state_poll(self) -> bool:
+        if self.busy or self._polling or self.client is None or self.closing:
+            return False
+        client = self.client
+        self._polling = True
+
+        def target() -> None:
+            state: dict[str, object] | None = None
+            try:
+                with self._io_lock:
+                    state = client.read_state()
+            except BaseException:
+                state = None
+            GLib.idle_add(self._poll_done, client, state)
+
+        threading.Thread(target=target, name="mibuds-poll", daemon=True).start()
+        return True
+
+    def _poll_done(self, client: object, state: dict[str, object] | None) -> bool:
+        self._polling = False
+        if state is None or self.closing or self.client is not client or self.busy:
+            return False
+        self._apply_state(state)
+        return False
+
+    # ControlProvider interface (used by the local HTTP API)
+    def status(self) -> dict[str, object]:
+        state = self.last_state if isinstance(self.last_state, dict) else {}
+        info = state.get("device_info") if isinstance(state.get("device_info"), dict) else {}
+        batteries = info.get("battery") if isinstance(info, dict) else {}
+        battery: dict[str, list[object] | None] = {"left": None, "right": None, "case": None}
+        if isinstance(batteries, dict):
+            for key in battery:
+                reading = batteries.get(key)
+                if isinstance(reading, (list, tuple)) and reading:
+                    battery[key] = [int(reading[0]), bool(reading[1]) if len(reading) > 1 else False]
+        run_info = state.get("run_info") if isinstance(state.get("run_info"), dict) else {}
+        anc = run_info.get("anc_mode") if isinstance(run_info, dict) else None
+        configs: dict[str, str] = {}
+        raw_configs = state.get("configs")
+        if isinstance(raw_configs, dict):
+            for key, entry in raw_configs.items():
+                if isinstance(entry, dict):
+                    configs[str(key)] = str(entry.get("value", ""))
+        device: dict[str, str] = {}
+        if self.device is not None:
+            device = {"name": self.device.name, "address": self.device.address}
+        errors = state.get("errors") if isinstance(state.get("errors"), list) else []
+        return {
+            "connected": self.client is not None,
+            "busy": self.busy,
+            "retrying": self.retry_pending,
+            "device": device,
+            "battery": battery,
+            "anc_mode": int(anc) if isinstance(anc, int) else None,
+            "low_latency": self.low_latency if self.client is not None else None,
+            "configs": configs,
+            "errors": list(errors),
+        }
+
+    def dispatch(self, action: str, params: dict[str, object]) -> tuple[bool, str | None]:
+        if self.closing:
+            return False, "Application is closing"
+        if action in ("show", "mini"):
+            GLib.idle_add(self._apply_external_action, action, params)
+            return True, None
+        if action == "reconnect":
+            if self.demo:
+                return False, "Demo mode is active"
+            GLib.idle_add(self._apply_external_action, action, params)
+            return True, None
+        if self.client is None:
+            return False, "Not connected"
+        if self.busy:
+            return False, "Busy"
+        if action in ("disconnect", "refresh"):
+            GLib.idle_add(self._apply_external_action, action, params)
+            return True, None
+        if action == "anc":
+            mode = params.get("mode")
+            if not isinstance(mode, int) or mode not in (0, 1, 2):
+                return False, "Invalid ANC mode"
+            GLib.idle_add(self._apply_external_action, action, params)
+            return True, None
+        if action == "low_latency":
+            if not isinstance(params.get("enabled"), bool):
+                return False, "Invalid enabled flag"
+            GLib.idle_add(self._apply_external_action, action, params)
+            return True, None
+        if action == "config":
+            if not isinstance(params.get("id"), int) or not isinstance(params.get("value"), str):
+                return False, "Invalid config request"
+            GLib.idle_add(self._apply_external_action, action, params)
+            return True, None
+        return False, "Unknown action"
+
+    def _apply_external_action(self, action: str, params: dict[str, object]) -> bool:
+        if self.closing:
+            return False
+        if action == "show":
+            self.show_main()
+        elif action == "mini":
+            self.toggle_mini()
+        elif action == "reconnect":
+            self.reconnect()
+        elif action == "disconnect":
+            if self.client is not None and not self.busy:
+                self._on_connect_clicked(None)
+        elif action == "refresh":
+            self._start_state_poll()
+        elif action == "anc":
+            mode = int(params.get("mode", 0))
+            if self.client is not None and not self.busy:
+                self._on_anc_clicked(mode)
+        elif action == "low_latency":
+            desired = bool(params.get("enabled"))
+            if self.client is not None and not self.busy:
+                if self.low_latency_row.get_active() == desired:
+                    self._on_low_latency_changed(self.low_latency_row, None)
+                else:
+                    self.low_latency_row.set_active(desired)
+        elif action == "config":
+            config_id = int(params.get("id", 0))
+            value_hex = str(params.get("value", ""))
+            if self.client is None or self.busy:
+                return False
+            key = f"0x{config_id:02X}"
+            if key == "0x2F" and value_hex in ("00", "01"):
+                desired = value_hex == "01"
+                if self.low_latency_row.get_active() == desired:
+                    self._on_low_latency_changed(self.low_latency_row, None)
+                else:
+                    self.low_latency_row.set_active(desired)
+            elif key in self.config_switches and value_hex in ("00", "01"):
+                row, _config_id = self.config_switches[key]
+                desired = value_hex == "01"
+                if row.get_active() == desired:
+                    self._on_config_switch_changed(row, None, key, config_id)
+                else:
+                    row.set_active(desired)
+            else:
+                self._run_worker(
+                    t("Updating {name}", name=key),
+                    lambda: self._write_config_value(config_id, value_hex),
+                    self._apply_state,
+                    lambda _error: self._apply_state(self.last_state),
+                )
+        return False
+
+    def _write_config_value(self, config_id: int, value_hex: str) -> dict[str, object]:
+        assert self.client is not None
+        self.client.set_config(config_id, bytes.fromhex(value_hex))
+        time.sleep(0.3)
+        return self.client.read_state()
 
     def _run_worker(
         self,
@@ -1047,7 +1497,8 @@ class ControllerWindow(Adw.ApplicationWindow):
             result = None
             error: BaseException | None = None
             try:
-                result = work()
+                with self._io_lock:
+                    result = work()
             except BaseException as exc:
                 error = exc
             GLib.idle_add(self._worker_done, description, result, error, on_success, on_failure)
@@ -1069,7 +1520,7 @@ class ControllerWindow(Adw.ApplicationWindow):
         self._set_connected(self.client is not None)
         if error is not None:
             message = str(error) or error.__class__.__name__
-            self._show_banner(f"{description}失败：{message}")
+            self._show_banner(t("{description} failed: {message}", description=description, message=message))
             self._append_log(f"ERROR {description}: {message}")
             if on_failure is not None:
                 on_failure(error)
@@ -1077,7 +1528,7 @@ class ControllerWindow(Adw.ApplicationWindow):
             try:
                 on_success(result)
             except Exception as exc:
-                self._show_banner(f"界面更新失败：{exc}")
+                self._show_banner(t("Failed to update the interface: {exc}", exc=exc))
         return False
 
     def _show_banner(self, message: str) -> None:
@@ -1105,6 +1556,10 @@ class ControllerWindow(Adw.ApplicationWindow):
     def shutdown_session(self) -> None:
         self.closing = True
         self._cancel_retry()
+        if self._poll_timer_id:
+            GLib.source_remove(self._poll_timer_id)
+            self._poll_timer_id = 0
+        self._stop_http_server()
         if self.client is not None:
             self.client.close()
             self.client = None

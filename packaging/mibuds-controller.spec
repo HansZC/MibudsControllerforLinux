@@ -1,5 +1,5 @@
 Name:           mibuds-controller
-Version:        0.2.6
+Version:        0.3.0
 Release:        1%{?dist}
 Summary:        Linux controller for Redmi Buds 8 Pro
 
@@ -19,7 +19,9 @@ Requires:       bluez
 %description
 Unofficial Linux controller for Redmi Buds 8 Pro and compatible
 Xiaomi / Redmi earbuds. Uses BlueZ and the RCSP protocol over
-Bluetooth Classic RFCOMM.
+Bluetooth Classic RFCOMM. Includes an English-default localized
+GTK GUI, system tray, background polling, notifications and a
+local HTTP control API.
 
 %prep
 %setup -q
@@ -30,6 +32,8 @@ mkdir -p %{buildroot}%{_libdir}/mibuds-controller
 mkdir -p %{buildroot}%{_datadir}/applications
 mkdir -p %{buildroot}%{_datadir}/icons/hicolor/scalable/apps
 cp -a %{_builddir}/%{name}-%{version}/. %{buildroot}%{_libdir}/mibuds-controller/
+rm -f %{buildroot}%{_libdir}/mibuds-controller/HANDOFF.md
+find %{buildroot}%{_libdir}/mibuds-controller -type d -name __pycache__ -prune -exec rm -rf {} +
 install -m 0755 packaging/mibuds-gui %{buildroot}%{_bindir}/mibuds-gui
 install -m 0755 packaging/mibuds-probe %{buildroot}%{_bindir}/mibuds-probe
 install -m 0644 packaging/mibuds-controller.desktop %{buildroot}%{_datadir}/applications/mibuds-controller.desktop
@@ -43,6 +47,13 @@ install -m 0644 packaging/mibuds-controller.svg %{buildroot}%{_datadir}/icons/hi
 %{_datadir}/icons/hicolor/scalable/apps/mibuds-controller.svg
 
 %changelog
+* Mon Dec 21 2026 MiBudsController Linux Contributors - 0.3.0-1
+- Localize the interface: English by default, Simplified Chinese selectable
+- Add dynamic tray icon per ANC mode, battery label, low latency menu item
+- Add background polling, low battery notifications and extra device controls
+- Add local HTTP JSON API for scripting and remote control
+- Add KDE-friendly desktop entry and hicolor tray icon theme
+
 * Tue Dec 08 2026 MiBudsController Linux Contributors - 0.2.6-1
 - Add a close button to the mini panel header
 

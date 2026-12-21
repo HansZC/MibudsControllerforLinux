@@ -14,12 +14,16 @@ from gi.repository import Gio, GLib
 @unittest.skipUnless(os.environ.get("DBUS_SESSION_BUS_ADDRESS"), "Session D-Bus is required")
 class TrayTests(unittest.TestCase):
     def setUp(self) -> None:
+        from mibuds_probe.i18n import set_language
         from mibuds_probe.tray import TrayService
+        set_language("en")
         self.actions: list[str] = []
         self.tray = TrayService(self.actions.append)
         self.loop = GLib.MainLoop()
 
     def tearDown(self) -> None:
+        from mibuds_probe.i18n import set_language
+        set_language("en")
         self.tray.close()
 
     def _call(self, method: str, parameters: GLib.Variant):
@@ -62,7 +66,7 @@ class TrayTests(unittest.TestCase):
         self.tray.update("小米耳机控制器", "未连接", False)
         result = self._call("GetAll", GLib.Variant("(s)", ("org.kde.StatusNotifierItem",)))
         self.assertEqual(result[0]["Status"], "Active")
-        self.assertEqual(result[0]["IconName"], "network-offline-symbolic")
+        self.assertEqual(result[0]["IconName"], "mibuds-offline-symbolic")
 
     def test_update_emits_standard_properties_changed(self) -> None:
         monitor = Gio.bus_get_sync(Gio.BusType.SESSION, None)
@@ -92,7 +96,7 @@ class TrayTests(unittest.TestCase):
         finally:
             monitor.signal_unsubscribe(subscription)
         self.assertTrue(received)
-        self.assertEqual(received[0]["IconName"], "audio-headphones-symbolic")
+        self.assertEqual(received[0]["IconName"], "mibuds-off-symbolic")
 
     def test_registers_with_status_notifier_watcher(self) -> None:
         context = GLib.MainContext.default()
@@ -121,18 +125,18 @@ class TrayTests(unittest.TestCase):
     def test_menu_layout_round_trip(self) -> None:
         result = self._call("GetLayout", GLib.Variant("(iias)", (0, 2, [])))
         labels = [item[1].get("label") for item in result[1][2]]
-        self.assertIn("打开主界面", labels)
-        self.assertIn("迷你面板", labels)
-        self.assertIn("退出", labels)
+        self.assertIn("Open main window", labels)
+        self.assertIn("Mini panel", labels)
+        self.assertIn("Quit", labels)
 
     def test_menu_shows_battery_and_anc_state(self) -> None:
         self.tray.update("REDMI Buds 8 Pro", "RCSP 已连接", True)
         self.tray.update_details({"left": (86, False), "right": (84, True), "case": None}, 1)
         result = self._call("GetLayout", GLib.Variant("(iias)", (0, 2, [])))
         items = {item[0]: item[1] for item in result[1][2]}
-        self.assertEqual(items[10]["label"], "左耳 86%")
-        self.assertEqual(items[11]["label"], "右耳 84%（充电中）")
-        self.assertEqual(items[12]["label"], "充电盒 --")
+        self.assertEqual(items[10]["label"], "Left 86%")
+        self.assertEqual(items[11]["label"], "Right 84% (charging)")
+        self.assertEqual(items[12]["label"], "Case --")
         self.assertFalse(items[10]["enabled"])
         self.assertEqual(items[21]["toggle-type"], "radio")
         self.assertEqual(items[21]["toggle-state"], 1)
@@ -151,6 +155,59 @@ class TrayTests(unittest.TestCase):
         self.assertFalse(items[5]["enabled"])
         self.assertTrue(items[4]["enabled"])
         self.assertFalse(items[20]["enabled"])
+
+    def test_dynamic_icon_label_and_low_latency_item(self) -> None:
+        self.tray.update("REDMI Buds 8 Pro", "RCSP connected", True)
+        self.tray.update_details({"left": (86, False), "right": (84, True), "case": (65, False)}, 1, True)
+        properties = self._call("GetAll", GLib.Variant("(s)", ("org.kde.StatusNotifierItem",)))[0]
+        self.assertEqual(properties["IconName"], "mibuds-anc-symbolic")
+        self.assertTrue(any("tray-icons" in path for path in properties["IconThemePath"]))
+        self.assertEqual(properties["XAyatanaLabel"], "86/84/65")
+        layout = self._call("GetLayout", GLib.Variant("(iias)", (0, 2, [])))
+        items = {item[0]: item[1] for item in layout[1][2]}
+        self.assertEqual(items[30]["toggle-type"], "checkmark")
+        self.assertEqual(items[30]["toggle-state"], 1)
+        self.tray.update_details({"left": (86, False), "right": (84, True), "case": (65, False)}, 2, False)
+        properties = self._call("GetAll", GLib.Variant("(s)", ("org.kde.StatusNotifierItem",)))[0]
+        self.assertEqual(properties["IconName"], "mibuds-transparency-symbolic")
+        layout = self._call("GetLayout", GLib.Variant("(iias)", (0, 2, [])))
+        items = {item[0]: item[1] for item in layout[1][2]}
+        self.assertEqual(items[30]["toggle-state"], 0)
+
+    def test_battery_label_can_be_disabled(self) -> None:
+        self.tray.update("REDMI Buds 8 Pro", "RCSP connected", True)
+        self.tray.update_details({"left": (86, False), "right": (84, True), "case": None}, None, None)
+        self.assertEqual(self._call("GetAll", GLib.Variant("(s)", ("org.kde.StatusNotifierItem",)))[0]["XAyatanaLabel"], "86/84")
+        self.tray.set_show_battery(False)
+        self.assertEqual(self._call("GetAll", GLib.Variant("(s)", ("org.kde.StatusNotifierItem",)))[0]["XAyatanaLabel"], "")
+
+    def test_low_latency_menu_event(self) -> None:
+        self.tray.update("REDMI Buds 8 Pro", "RCSP connected", True)
+        self._call("Event", GLib.Variant("(isvu)", (30, "clicked", GLib.Variant.new_int32(0), 0)))
+        self.assertEqual(self.actions, ["low_latency:toggle"])
+
+    def test_icon_theme_assets_present(self) -> None:
+        from mibuds_probe.tray import ICON_THEME_DIR
+        for name in ("mibuds-off-symbolic", "mibuds-anc-symbolic", "mibuds-transparency-symbolic", "mibuds-offline-symbolic"):
+            self.assertTrue((ICON_THEME_DIR / "hicolor" / "scalable" / "status" / f"{name}.svg").is_file())
+        self.assertTrue((ICON_THEME_DIR / "hicolor" / "index.theme").is_file())
+
+    def test_chinese_menu_labels(self) -> None:
+        from mibuds_probe.i18n import set_language
+        set_language("zh_CN")
+        try:
+            self.tray.update("REDMI Buds 8 Pro", "RCSP 已连接", True)
+            self.tray.update_details({"left": (86, False), "right": (84, True), "case": None}, 1, False)
+            layout = self._call("GetLayout", GLib.Variant("(iias)", (0, 2, [])))
+            items = {item[0]: item[1] for item in layout[1][2]}
+            self.assertEqual(items[1]["label"], "打开主界面")
+            self.assertEqual(items[10]["label"], "左耳 86%")
+            self.assertEqual(items[11]["label"], "右耳 84%（充电中）")
+            self.assertEqual(items[21]["label"], "主动降噪")
+            properties = self._call("GetAll", GLib.Variant("(s)", ("org.kde.StatusNotifierItem",)))[0]
+            self.assertEqual(properties["XAyatanaLabel"], "86/84")
+        finally:
+            set_language("en")
 
 
 if __name__ == "__main__":

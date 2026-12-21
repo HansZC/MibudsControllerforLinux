@@ -1,11 +1,16 @@
 [Desktop Entry]
 Type=Application
-Name=小米耳机控制器
-GenericName=小米耳机控制
-Comment=Linux 小米 / Redmi 耳机控制器
+Name=MiBuds Controller
+Name[zh_CN]=小米耳机控制器
+GenericName=Earbuds Controller
+GenericName[zh_CN]=小米耳机控制
+Comment=Linux controller for Xiaomi / Redmi earbuds
+Comment[zh_CN]=Linux 小米 / Redmi 耳机控制器
 Exec=mibuds-gui
 Icon=mibuds-controller
 Terminal=false
-Categories=Settings;HardwareSettings;
-Keywords=Bluetooth;Xiaomi;Redmi;Earbuds;
+Categories=AudioVideo;Audio;Settings;Qt;KDE;
+Keywords=Bluetooth;Xiaomi;Redmi;Earbuds;ANC;
 StartupNotify=true
+StartupWMClass=org.mibudsprobe.Controller
+X-KDE-StartupNotify=false

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 import os
 import time
 from typing import Callable
@@ -8,6 +9,8 @@ import gi
 
 gi.require_version("Gio", "2.0")
 from gi.repository import Gio, GLib
+
+from .i18n import t
 
 
 SNI_XML = """
@@ -23,8 +26,10 @@ SNI_XML = """
     <property name=\"Status\" type=\"s\" access=\"read\"/>
     <property name=\"Menu\" type=\"o\" access=\"read\"/>
     <property name=\"IconName\" type=\"s\" access=\"read\"/>
+    <property name=\"IconThemePath\" type=\"as\" access=\"read\"/>
     <property name=\"AttentionIconName\" type=\"s\" access=\"read\"/>
     <property name=\"OverlayIconName\" type=\"s\" access=\"read\"/>
+    <property name=\"XAyatanaLabel\" type=\"s\" access=\"read\"/>
     <property name=\"ToolTip\" type=\"(sa{sv})\" access=\"read\"/>
     <property name=\"ItemIsMenu\" type=\"b\" access=\"read\"/>
     <signal name=\"NewTitle\"/>
@@ -56,36 +61,48 @@ MENU_XML = """
 </node>
 """
 
-BATTERY_SLOTS = (("left", "左耳"), ("right", "右耳"), ("case", "充电盒"))
-ANC_ITEMS = ((20, 0, "关闭降噪"), (21, 1, "主动降噪"), (22, 2, "通透模式"))
+BATTERY_SLOTS = (
+    ("left", "Left earbud", "Left"),
+    ("right", "Right earbud", "Right"),
+    ("case", "Charging case", "Case"),
+)
+ANC_ITEMS = ((20, 0, "Noise cancelling off"), (21, 1, "Noise cancelling on (menu)"), (22, 2, "Transparency (menu)"))
+ICON_THEME_DIR = Path(__file__).resolve().parent / "assets" / "tray-icons"
+ICON_OFFLINE = "mibuds-offline-symbolic"
+ICON_BY_ANC = {0: "mibuds-off-symbolic", 1: "mibuds-anc-symbolic", 2: "mibuds-transparency-symbolic"}
 
 
 class TrayService:
-    ACTIONS = {1: "show", 2: "mini", 4: "reconnect", 5: "disconnect", 7: "quit"}
+    ACTIONS = {1: "show", 2: "mini", 4: "reconnect", 5: "disconnect", 7: "quit", 30: "low_latency:toggle"}
     ANC_ACTIONS = {item_id: f"anc:{mode}" for item_id, mode, _label in ANC_ITEMS}
 
-    def __init__(self, callback: Callable[[str], None]) -> None:
+    def __init__(self, callback: Callable[[str], None], show_battery: bool = True) -> None:
         self._callback = callback
+        self._show_battery = show_battery
         self._connection = Gio.bus_get_sync(Gio.BusType.SESSION, None)
         self._name = f"org.kde.StatusNotifierItem-{os.getpid()}-{int(time.time())}"
         self._sni = Gio.DBusNodeInfo.new_for_xml(SNI_XML).interfaces[0]
         self._menu_info = Gio.DBusNodeInfo.new_for_xml(MENU_XML).interfaces[0]
-        self._title = "小米耳机控制器"
-        self._status_text = "未连接"
+        self._title = t("MiBuds Controller")
+        self._status_text = t("Disconnected")
         self._connected = False
         self._battery: dict[str, tuple[int, bool] | None] = {"left": None, "right": None, "case": None}
         self._anc: int | None = None
+        self._low_latency: bool | None = None
         self._revision = 1
+        icon = self._icon_name()
         self._properties: dict[str, GLib.Variant] = {
             "Category": GLib.Variant("s", "ApplicationStatus"),
             "Id": GLib.Variant("s", "mibuds-controller"),
             "Title": GLib.Variant("s", self._title),
             "Status": GLib.Variant("s", "Active"),
             "Menu": GLib.Variant("o", "/MenuBar"),
-            "IconName": GLib.Variant("s", "network-offline-symbolic"),
+            "IconName": GLib.Variant("s", icon),
+            "IconThemePath": GLib.Variant("as", [str(ICON_THEME_DIR)]),
             "AttentionIconName": GLib.Variant("s", "dialog-warning-symbolic"),
             "OverlayIconName": GLib.Variant("s", ""),
-            "ToolTip": GLib.Variant("(sa{sv})", ("audio-headphones-symbolic", {"title": GLib.Variant("s", self._title), "text": GLib.Variant("s", self._status_text)})),
+            "XAyatanaLabel": GLib.Variant("s", ""),
+            "ToolTip": GLib.Variant("(sa{sv})", (icon, {"title": GLib.Variant("s", self._title), "text": GLib.Variant("s", self._status_text)})),
             "ItemIsMenu": GLib.Variant("b", False),
         }
         self._sni_registration = self._connection.register_object("/StatusNotifierItem", self._sni, self._sni_method, self._sni_property, None)
@@ -114,18 +131,46 @@ class TrayService:
         except GLib.Error:
             pass
 
+    def _icon_name(self) -> str:
+        if not self._connected:
+            return ICON_OFFLINE
+        return ICON_BY_ANC.get(self._anc, "mibuds-off-symbolic")
+
+    def _battery_label(self) -> str:
+        if not self._connected or not self._show_battery:
+            return ""
+        levels = []
+        for key, _name, _short in BATTERY_SLOTS:
+            reading = self._battery.get(key)
+            if reading is not None:
+                levels.append(str(int(reading[0])))
+        return "/".join(levels)
+
     def _tooltip_text(self) -> str:
         text = self._status_text
         if not self._connected:
             return text
         parts = []
-        for key, name in BATTERY_SLOTS:
+        for key, name, _short in BATTERY_SLOTS:
             reading = self._battery.get(key)
             if reading is not None:
-                parts.append(f"{name} {int(reading[0])}%")
+                label = t("{name} {level}%", name=t(name), level=int(reading[0]))
+                if len(reading) > 1 and reading[1]:
+                    label = t("{name} {level}% (charging)", name=t(name), level=int(reading[0]))
+                parts.append(label)
         if parts:
             text = f"{text} · {' / '.join(parts)}"
         return text
+
+    def _refresh_properties(self) -> None:
+        icon = self._icon_name()
+        self._properties["IconName"] = GLib.Variant("s", icon)
+        self._properties["XAyatanaLabel"] = GLib.Variant("s", self._battery_label())
+        self._properties["ToolTip"] = GLib.Variant(
+            "(sa{sv})",
+            (icon, {"title": GLib.Variant("s", self._title), "text": GLib.Variant("s", self._tooltip_text())}),
+        )
+        self._emit_properties_changed(("Title", "IconName", "XAyatanaLabel", "ToolTip"))
 
     def _emit_properties_changed(self, names: tuple[str, ...]) -> None:
         changed = {name: self._properties[name] for name in names}
@@ -152,19 +197,23 @@ class TrayService:
         self._status_text = text
         self._connected = connected
         self._properties["Title"] = GLib.Variant("s", title)
-        self._properties["IconName"] = GLib.Variant("s", "audio-headphones-symbolic" if connected else "network-offline-symbolic")
-        self._properties["ToolTip"] = GLib.Variant("(sa{sv})", ("audio-headphones-symbolic", {"title": GLib.Variant("s", title), "text": GLib.Variant("s", self._tooltip_text())}))
-        self._emit_properties_changed(("Title", "IconName", "ToolTip"))
+        self._refresh_properties()
         self._emit_menu_changed()
 
-    def update_details(self, battery: dict[str, tuple[int, bool] | None] | None, anc: int | None) -> None:
-        for key, _name in BATTERY_SLOTS:
+    def update_details(self, battery: dict[str, tuple[int, bool] | None] | None, anc: int | None, low_latency: bool | None = None) -> None:
+        for key, _name, _short in BATTERY_SLOTS:
             reading = battery.get(key) if battery else None
             self._battery[key] = reading
         self._anc = anc
-        self._properties["ToolTip"] = GLib.Variant("(sa{sv})", ("audio-headphones-symbolic", {"title": GLib.Variant("s", self._title), "text": GLib.Variant("s", self._tooltip_text())}))
-        self._emit_properties_changed(("ToolTip",))
+        self._low_latency = low_latency
+        self._refresh_properties()
         self._emit_menu_changed()
+
+    def set_show_battery(self, enabled: bool) -> None:
+        if self._show_battery == enabled:
+            return
+        self._show_battery = enabled
+        self._refresh_properties()
 
     def _item(self, label: str, enabled: bool = True) -> dict[str, GLib.Variant]:
         return {
@@ -178,30 +227,35 @@ class TrayService:
 
     def _menu_entries(self) -> list[tuple[int, dict[str, GLib.Variant]]]:
         entries: list[tuple[int, dict[str, GLib.Variant]]] = [
-            (1, self._item("打开主界面")),
-            (2, self._item("迷你面板")),
+            (1, self._item(t("Open main window"))),
+            (2, self._item(t("Mini panel"))),
             (3, self._separator()),
         ]
-        for offset, (key, name) in enumerate(BATTERY_SLOTS):
+        for offset, (key, name, short) in enumerate(BATTERY_SLOTS):
             reading = self._battery.get(key)
             if reading is not None:
-                label = f"{name} {int(reading[0])}%"
                 if len(reading) > 1 and reading[1]:
-                    label += "（充电中）"
+                    label = t(f"{short} {{level}}% (charging)", level=int(reading[0]))
+                else:
+                    label = t(f"{short} {{level}}%", level=int(reading[0]))
             else:
-                label = f"{name} --"
+                label = t(f"{short} --")
             entries.append((10 + offset, self._item(label, enabled=False)))
         entries.append((13, self._separator()))
-        for item_id, mode, label in ANC_ITEMS:
-            properties = self._item(label, enabled=self._connected)
+        for item_id, mode, label_key in ANC_ITEMS:
+            properties = self._item(t(label_key), enabled=self._connected)
             properties["toggle-type"] = GLib.Variant("s", "radio")
             properties["toggle-state"] = GLib.Variant("i", 1 if self._anc == mode else 0)
             entries.append((item_id, properties))
+        properties = self._item(t("Low latency"), enabled=self._connected)
+        properties["toggle-type"] = GLib.Variant("s", "checkmark")
+        properties["toggle-state"] = GLib.Variant("i", 1 if self._low_latency else 0)
+        entries.append((30, properties))
         entries.append((23, self._separator()))
-        entries.append((4, self._item("重新连接", enabled=not self._connected)))
-        entries.append((5, self._item("断开连接", enabled=self._connected)))
+        entries.append((4, self._item(t("Reconnect"), enabled=not self._connected)))
+        entries.append((5, self._item(t("Disconnect"), enabled=self._connected)))
         entries.append((6, self._separator()))
-        entries.append((7, self._item("退出")))
+        entries.append((7, self._item(t("Quit"))))
         return entries
 
     def _invoke(self, action: str) -> None:

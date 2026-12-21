@@ -2,12 +2,15 @@
 import argparse
 
 from mibuds_probe.gui import run_gui
+from mibuds_probe.i18n import set_language, t
+from mibuds_probe.settings import Settings
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="小米耳机 Linux 图形控制器")
-    parser.add_argument("--demo", action="store_true", help="使用本地模拟会话，不连接真实耳机")
-    parser.add_argument("--start-minimized", action="store_true", help="启动后隐藏到系统托盘")
+    set_language(Settings().language)
+    parser = argparse.ArgumentParser(description=t("Xiaomi earbuds Linux GUI controller"))
+    parser.add_argument("--demo", action="store_true", help=t("Use a local demo session without connecting to real earbuds"))
+    parser.add_argument("--start-minimized", action="store_true", help=t("Start hidden in the system tray"))
     args = parser.parse_args()
     return run_gui(demo=args.demo, start_minimized=args.start_minimized)
 
