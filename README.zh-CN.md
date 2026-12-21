@@ -91,7 +91,7 @@ RFCOMM 通道由设备动态决定，不硬编码。Redmi Buds 8 Pro 在测试�
 chmod +x MiBudsController-0.3.1-x86_64.AppImage
 ./MiBudsController-0.3.1-x86_64.AppImage
 ```
-AppImage 已包含 Python、GTK 4、libadwaita 和蓝牙相关运行库，但仍需要宿主系统提供兼容的 glibc、D-Bus 和 BlueZ。当前 AppImage 在 Fedora 45 上构建；较旧的系统可能因 glibc 版本不足而无法运行。
+AppImage 已包含 Python、GTK 4、libadwaita 和蓝牙相关运行库，但仍需要宿主系统提供兼容的 glibc、D-Bus 和 BlueZ。当前 AppImage 在 Fedora 45 上构建；较旧的系统可能因 glibc 版本不足而无法运行。ARM64 构建文件为 `MiBudsController-0.3.1-aarch64.AppImage`。
 
 ### Fedora / RHEL 系 RPM
 先导入签名公钥：
@@ -110,6 +110,20 @@ EAC41C9F4C8C63F97F98710A7CCBE5B4D4FED2BE
 ### Debian / Ubuntu 系 DEB
 ```bash
 sudo apt install ./mibuds-controller_0.3.1-1_amd64.deb
+```
+
+ARM64 用户可安装 `mibuds-controller_0.3.1-1_arm64.deb`。
+
+### Arch Linux
+直接安装预构建包：
+```bash
+sudo pacman -U ./mibuds-controller-0.3.1-1-any.pkg.tar.zst
+```
+
+或使用仓库内的 PKGBUILD 从源码构建：
+```bash
+cd packaging/arch
+makepkg -si
 ```
 
 ### 从源码运行

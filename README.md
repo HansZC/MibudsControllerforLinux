@@ -92,7 +92,7 @@ chmod +x MiBudsController-0.3.1-x86_64.AppImage
 ./MiBudsController-0.3.1-x86_64.AppImage
 ```
 
-The AppImage bundles Python, GTK 4, libadwaita and Bluetooth libraries, but still needs a compatible glibc, D-Bus and BlueZ from the host. It was built on Fedora 45; older systems may fail due to the glibc version.
+The AppImage bundles Python, GTK 4, libadwaita and Bluetooth libraries, but still needs a compatible glibc, D-Bus and BlueZ from the host. It was built on Fedora 45; older systems may fail due to the glibc version. An ARM64 build is available as `MiBudsController-0.3.1-aarch64.AppImage`.
 
 ### Fedora / RHEL RPM
 Import the signing key first:
@@ -111,6 +111,20 @@ EAC41C9F4C8C63F97F98710A7CCBE5B4D4FED2BE
 ### Debian / Ubuntu DEB
 ```bash
 sudo apt install ./mibuds-controller_0.3.1-1_amd64.deb
+```
+
+ARM64 users can install `mibuds-controller_0.3.1-1_arm64.deb` instead.
+
+### Arch Linux
+Install the prebuilt package:
+```bash
+sudo pacman -U ./mibuds-controller-0.3.1-1-any.pkg.tar.zst
+```
+
+Or build it from source with the included PKGBUILD:
+```bash
+cd packaging/arch
+makepkg -si
 ```
 
 ### From source

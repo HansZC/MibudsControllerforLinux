@@ -1,0 +1,32 @@
+# Maintainer: MiBudsController Linux Contributors
+pkgname=mibuds-controller
+pkgver=0.3.1
+pkgrel=1
+pkgdesc="Unofficial Linux controller for Xiaomi / Redmi earbuds via BlueZ RCSP"
+arch=('any')
+url="https://github.com/HansZC/MibudsControllerforLinux"
+license=('MIT')
+depends=('python' 'python-gobject' 'gtk4' 'libadwaita' 'python-dbus' 'bluez-libs' 'bluez')
+optdepends=(
+    'easyeffects: system audio equalizer integration'
+    'flatpak: install EasyEffects from Flathub inside the app'
+)
+source=("$pkgname-$pkgver.tar.gz::https://github.com/HansZC/MibudsControllerforLinux/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('66fba6163c8bfcd5245b90d61691f9722e1130f6ad9d1851ebef8eddcb038b66')
+
+package() {
+    cd "$srcdir/MibudsControllerforLinux-$pkgver"
+    install -dm755 \
+        "$pkgdir/usr/bin" \
+        "$pkgdir/usr/lib/mibuds-controller" \
+        "$pkgdir/usr/share/applications" \
+        "$pkgdir/usr/share/icons/hicolor/scalable/apps"
+    cp -a mibuds_probe LICENSE README.md README.zh-CN.md mibuds-gui mibuds-probe \
+        "$pkgdir/usr/lib/mibuds-controller/"
+    rm -f "$pkgdir/usr/lib/mibuds-controller/HANDOFF.md"
+    find "$pkgdir/usr/lib/mibuds-controller" -type d -name __pycache__ -prune -exec rm -rf {} +
+    install -Dm755 packaging/mibuds-gui "$pkgdir/usr/bin/mibuds-gui"
+    install -Dm755 packaging/mibuds-probe "$pkgdir/usr/bin/mibuds-probe"
+    install -Dm644 packaging/mibuds-controller.desktop "$pkgdir/usr/share/applications/mibuds-controller.desktop"
+    install -Dm644 packaging/mibuds-controller.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/mibuds-controller.svg"
+}
