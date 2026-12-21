@@ -1,6 +1,6 @@
 pkgbase = mibuds-controller
 	pkgdesc = Unofficial Linux controller for Xiaomi / Redmi earbuds via BlueZ RCSP
-	pkgver = 0.3.1
+	pkgver = 0.3.2
 	pkgrel = 1
 	url = https://github.com/HansZC/MibudsControllerforLinux
 	arch = any
@@ -14,7 +14,7 @@ pkgbase = mibuds-controller
 	depends = bluez
 	optdepends = easyeffects: system audio equalizer integration
 	optdepends = flatpak: install EasyEffects from Flathub inside the app
-	source = mibuds-controller-0.3.1.tar.gz::https://github.com/HansZC/MibudsControllerforLinux/archive/refs/tags/v0.3.1.tar.gz
+	source = mibuds-controller-0.3.2.tar.gz::https://github.com/HansZC/MibudsControllerforLinux/archive/refs/tags/v0.3.2.tar.gz
 	sha256sums = 66fba6163c8bfcd5245b90d61691f9722e1130f6ad9d1851ebef8eddcb038b66
 
 pkgname = mibuds-controller

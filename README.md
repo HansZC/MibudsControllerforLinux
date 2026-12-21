@@ -4,11 +4,17 @@
 
 MiBudsController Linux is a desktop application written in Python with GTK 4 and libadwaita. It is inspired by [FallenLeeee/MiBudsController](https://github.com/FallenLeeee/MiBudsController) (Windows) and follows the feature ideas of [OpenFreebuds](https://github.com/melianmiko/OpenFreebuds) (desktop tray controller for wireless earbuds): a live system tray icon, battery readouts, quick noise-control actions, background refresh, notifications and a local HTTP API for scripting.
 
-Current version: **0.3.1**
+Current version: **0.3.2**
 
 中文文档：[README.zh-CN.md](README.zh-CN.md)
 
-## Release highlights (0.3.1)
+## Release highlights (0.3.2)
+
+- **KDE Plasma tray fix**: tray properties now use the standard StatusNotifierItem types, emit the `NewIcon` / `NewTitle` / `NewToolTip` signals KDE listens to, and ship theme-aware symbolic icons, so the icon refreshes correctly and stays visible on dark panels.
+- **Mini panel**: clicking "Main window" now closes the mini panel automatically.
+- Includes all 0.3.1 features: Adaptive ANC, the Spatial audio sub-menu, UI refinements, Arch Linux packaging and experimental ARM64 builds.
+
+## 0.3.1 highlights
 
 - **Adaptive ANC**: the Adaptive ANC switch now reads and writes the earbuds' configuration and is verified on Redmi Buds 8 Pro; the duplicate "Smart noise" entry was removed because it aliases Adaptive ANC on tested firmware.
 - **Spatial audio**: a dedicated Spatial audio sub-menu is available under Sound, covering immersive sound, Xiaomi / Dolby audio mode, head tracking, virtual surround and scene rendering. It uses the correct write and readback channels so the interface stays in sync with the earbuds.
@@ -96,11 +102,11 @@ The RFCOMM channel is resolved dynamically. Redmi Buds 8 Pro used channel `28` o
 
 ### AppImage
 ```bash
-chmod +x MiBudsController-0.3.1-x86_64.AppImage
-./MiBudsController-0.3.1-x86_64.AppImage
+chmod +x MiBudsController-0.3.2-x86_64.AppImage
+./MiBudsController-0.3.2-x86_64.AppImage
 ```
 
-The AppImage bundles Python, GTK 4, libadwaita and Bluetooth libraries, but still needs a compatible glibc, D-Bus and BlueZ from the host. It was built on Fedora 45; older systems may fail due to the glibc version. An experimental ARM64 build is also published as `MiBudsController-0.3.1-aarch64.AppImage`; see [Experimental ARM64 packages](#experimental-arm64-packages).
+The AppImage bundles Python, GTK 4, libadwaita and Bluetooth libraries, but still needs a compatible glibc, D-Bus and BlueZ from the host. It was built on Fedora 45; older systems may fail due to the glibc version. An experimental ARM64 build is also published as `MiBudsController-0.3.2-aarch64.AppImage`; see [Experimental ARM64 packages](#experimental-arm64-packages).
 
 ### Fedora / RHEL RPM
 The RPM is GPG signed. If you have the public key file (`mibuds-controller-signing-key.asc`), import it first:
@@ -109,7 +115,7 @@ sudo rpmkeys --import ./mibuds-controller-signing-key.asc
 ```
 Then install:
 ```bash
-sudo dnf install ./mibuds-controller-0.3.1-1.fc45.noarch.rpm
+sudo dnf install ./mibuds-controller-0.3.2-1.fc45.noarch.rpm
 ```
 Signing key fingerprint:
 ```text
@@ -118,15 +124,15 @@ EAC41C9F4C8C63F97F98710A7CCBE5B4D4FED2BE
 
 ### Debian / Ubuntu DEB
 ```bash
-sudo apt install ./mibuds-controller_0.3.1-1_amd64.deb
+sudo apt install ./mibuds-controller_0.3.2-1_amd64.deb
 ```
 
-For ARM64, an experimental `mibuds-controller_0.3.1-1_arm64.deb` build is available; see [Experimental ARM64 packages](#experimental-arm64-packages).
+For ARM64, an experimental `mibuds-controller_0.3.2-1_arm64.deb` build is available; see [Experimental ARM64 packages](#experimental-arm64-packages).
 
 ### Arch Linux
 Install the prebuilt package:
 ```bash
-sudo pacman -U ./mibuds-controller-0.3.1-1-any.pkg.tar.zst
+sudo pacman -U ./mibuds-controller-0.3.2-1-any.pkg.tar.zst
 ```
 
 Or build it from source with the included PKGBUILD:
@@ -140,8 +146,8 @@ The package is architecture-independent (`any`) and can also be installed on Arc
 ### Experimental ARM64 packages
 Experimental ARM64 builds are published on the Releases page:
 
-- `MiBudsController-0.3.1-aarch64.AppImage`
-- `mibuds-controller_0.3.1-1_arm64.deb`
+- `MiBudsController-0.3.2-aarch64.AppImage`
+- `mibuds-controller_0.3.2-1_arm64.deb`
 
 These packages were assembled without access to a physical ARM64 Linux device. They were only smoke-checked under emulation (Python, GTK 4 / libadwaita / Gio imports and package structure), and have **not been tested on real ARM64 hardware**. Bluetooth / BlueZ integration, host library compatibility, tray behavior and real earbud control may differ from the verified x86_64 builds. Feedback and issue reports from ARM64 testers are welcome.
 

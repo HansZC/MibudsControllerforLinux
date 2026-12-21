@@ -183,7 +183,7 @@ if [ "$PUBLISH" -eq 1 ]; then
     (
         cd "$PACKED"
         sha256sum "MiBudsController-$VERSION-x86_64.AppImage" "mibuds-controller_$VERSION-1_amd64.deb" \
-            "mibuds-controller-$VERSION-1$DIST.noarch.rpm" mibuds-controller-signing-key.asc > SHA256SUMS
+            "mibuds-controller-$VERSION-1$DIST.noarch.rpm" > SHA256SUMS
         sha256sum -c SHA256SUMS
     )
 fi

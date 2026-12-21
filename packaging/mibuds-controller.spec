@@ -1,5 +1,5 @@
 Name:           mibuds-controller
-Version:        0.3.1
+Version:        0.3.2
 Release:        1%{?dist}
 Summary:        Linux controller for Redmi Buds 8 Pro
 
@@ -47,6 +47,11 @@ install -m 0644 packaging/mibuds-controller.svg %{buildroot}%{_datadir}/icons/hi
 %{_datadir}/icons/hicolor/scalable/apps/mibuds-controller.svg
 
 %changelog
+* Mon Dec 21 2026 MiBudsController Linux Contributors - 0.3.2-1
+- Fix KDE Plasma tray icon refresh: use standard SNI property types, emit
+  NewIcon/NewTitle/NewToolTip signals and ship theme-aware symbolic icons
+- Close the mini panel automatically when opening the main window
+
 * Mon Dec 21 2026 MiBudsController Linux Contributors - 0.3.1-1
 - Fix Adaptive ANC config readback and remove duplicate Smart noise control
 - Fix Spatial audio write/read channels (write 0x1D, read back 0x1E)
