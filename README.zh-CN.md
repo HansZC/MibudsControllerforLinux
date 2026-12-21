@@ -8,6 +8,14 @@ MiBudsController Linux 是一个使用 Python、GTK 4 和 libadwaita 开发的 L
 
 English: [README.md](README.md)
 
+## 0.3.1 更新亮点
+
+- **自适应降噪**：自适应降噪开关现可读取并写入耳机配置，已在 Redmi Buds 8 Pro 上验证；原重复的 “Smart noise” 入口已移除，因为测试固件中它与自适应降噪指向同一配置项。
+- **空间音频**：音效设置中新增空间音频二级菜单，支持沉浸声、小米 / 杜比音频模式、头部追踪、虚拟环绕和场景渲染；使用正确的写入与回读通道，确保界面与耳机状态同步。
+- **UI 优化**：设备控制项分组更清晰，耳机不支持的控制项会自动禁用，每次回读后界面状态会同步刷新。
+- **Arch Linux 包**：提供可直接安装的 `any` 架构包，并在仓库内附带 PKGBUILD 与 `.SRCINFO`。
+- **实验性 ARM64 包**：已发布 ARM64 版 AppImage 和 deb 供测试。由于没有真实的 ARM64 Linux 设备，尚未在实体硬件上验证；详见[实验性 ARM64 安装包](#实验性-arm64-安装包)。
+
 ## 功能
 
 - 多语言界面：**默认英文**，可在设置中切换简体中文（重启后生效）
@@ -17,7 +25,7 @@ English: [README.md](README.md)
 - 固件版本、VID/PID 和连接通道显示
 - 降噪模式切换：关闭、降噪、通透
 - 低延迟模式开关
-- 通过 RCSP 读写的更多设备控制项：自适应降噪，以及空间音频二级菜单（沉浸声、小米 / 杜比音频模式、头部追踪、虚拟环绕、场景渲染；仅设备支持时可用）
+- 通过 RCSP 读写的更多设备控制项：自适应降噪，以及空间音频二级菜单（沉浸声、小米 / 杜比音频模式、头部追踪、虚拟环绕、场景渲染；已在 Redmi Buds 8 Pro 上验证，仅设备支持时可用）
 - 自动重连与指数退避、启动时自动连接上次设备
 - 系统托盘（StatusNotifierItem + DBusMenu）：
   - 图标随当前降噪模式变化
@@ -34,7 +42,7 @@ English: [README.md](README.md)
 - RCSP 原始帧与协议日志
 - 无真实设备写入的演示模式
 - KDE Plasma 集成：托盘使用 KDE 原生 StatusNotifierItem / com.canonical.dbusmenu 协议，桌面入口包含 KDE 分类与 StartupWMClass，“系统声音设置”会调用 `systemsettings multimedia`
-- AppImage、deb、RPM 安装包（RPM 带 GPG 签名与公钥分发）
+- AppImage、deb、RPM（带 GPG 签名）、Arch Linux 包（`any`），以及实验性的 ARM64 AppImage / deb 包
 
 ## 界面截图
 
@@ -69,7 +77,7 @@ English: [README.md](README.md)
 - BlueZ 蓝牙服务
 - 支持 Bluetooth Classic RFCOMM 的蓝牙适配器
 - 耳机已由系统蓝牙完成配对
-- x86_64 架构安装包
+- x86_64 或 ARM64 架构（x86_64 构建已验证；ARM64 构建为实验性）
 
 > 仅支持 BLE 的适配器无法使用本项目。耳机的厂商控制服务不会通过普通 BLE GATT 暴露。
 
@@ -91,10 +99,10 @@ RFCOMM 通道由设备动态决定，不硬编码。Redmi Buds 8 Pro 在测试�
 chmod +x MiBudsController-0.3.1-x86_64.AppImage
 ./MiBudsController-0.3.1-x86_64.AppImage
 ```
-AppImage 已包含 Python、GTK 4、libadwaita 和蓝牙相关运行库，但仍需要宿主系统提供兼容的 glibc、D-Bus 和 BlueZ。当前 AppImage 在 Fedora 45 上构建；较旧的系统可能因 glibc 版本不足而无法运行。ARM64 构建文件为 `MiBudsController-0.3.1-aarch64.AppImage`。
+AppImage 已包含 Python、GTK 4、libadwaita 和蓝牙相关运行库，但仍需要宿主系统提供兼容的 glibc、D-Bus 和 BlueZ。当前 AppImage 在 Fedora 45 上构建；较旧的系统可能因 glibc 版本不足而无法运行。另提供实验性的 ARM64 构建 `MiBudsController-0.3.1-aarch64.AppImage`，详见[实验性 ARM64 安装包](#实验性-arm64-安装包)。
 
 ### Fedora / RHEL 系 RPM
-先导入签名公钥：
+RPM 带 GPG 签名。如果已获取公钥文件（`mibuds-controller-signing-key.asc`），可先导入：
 ```bash
 sudo rpmkeys --import ./mibuds-controller-signing-key.asc
 ```
@@ -112,7 +120,7 @@ EAC41C9F4C8C63F97F98710A7CCBE5B4D4FED2BE
 sudo apt install ./mibuds-controller_0.3.1-1_amd64.deb
 ```
 
-ARM64 用户可安装 `mibuds-controller_0.3.1-1_arm64.deb`。
+ARM64 用户可尝试实验性的 `mibuds-controller_0.3.1-1_arm64.deb`，详见[实验性 ARM64 安装包](#实验性-arm64-安装包)。
 
 ### Arch Linux
 直接安装预构建包：
@@ -125,6 +133,18 @@ sudo pacman -U ./mibuds-controller-0.3.1-1-any.pkg.tar.zst
 cd packaging/arch
 makepkg -si
 ```
+
+该包标记为 `any` 架构，也可安装于 Arch Linux ARM 系统（同样适用 ARM64 实验性说明）。
+
+### 实验性 ARM64 安装包
+Release 页面提供以下实验性 ARM64 构建：
+
+- `MiBudsController-0.3.1-aarch64.AppImage`
+- `mibuds-controller_0.3.1-1_arm64.deb`
+
+这些包是在没有实体 ARM64 Linux 设备的情况下打包的，仅在模拟环境中做了基础检查（Python、GTK 4 / libadwaita / Gio 导入与包结构），**尚未经过真实 ARM64 硬件测试**。蓝牙 / BlueZ 集成、宿主运行库兼容性、托盘行为以及对真实耳机的控制都可能与已验证的 x86_64 构建存在差异。欢迎有 ARM64 设备的用户测试并反馈问题。
+
+标记为 `noarch` 的 RPM 和 `any` 的 Arch Linux 包同样可以安装到 ARM64 系统，但也存在相同的未实机验证限制。
 
 ### 从源码运行
 Fedora：
@@ -145,7 +165,7 @@ sudo apt install python3 python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 python3-dbus blu
 2. 启动 `mibuds-gui`。
 3. 在“设备”中选择耳机并点击“连接”，等待鉴权和状态同步完成。
 4. 在设备页面查看电量、固件和降噪状态。
-5. 在“音效设置”中切换低延迟模式和额外设备控制项。
+5. 在“音效设置”中切换低延迟和自适应降噪，并打开“空间音频”二级菜单配置沉浸声、音频模式、头部追踪、虚拟环绕和场景渲染。
 6. 在“音频管理”中查看当前编解码器、采样率和音频 Profile，并启动 EasyEffects 调整 Linux 系统 EQ。
 7. 在“设置”中管理自动重连、启动时连接、关闭时最小化到托盘、开机自启、语言、刷新间隔、托盘电量数字、低电量通知和本地 HTTP API。
 
@@ -210,7 +230,7 @@ curl -X POST http://127.0.0.1:8765/config/0x25 -H 'Content-Type: application/jso
 │   ├── tray.py                 # StatusNotifierItem 托盘与 DBusMenu
 │   ├── assets/tray-icons/      # 自定义托盘图标（hicolor 主题）
 │   └── __init__.py             # 版本信息
-├── packaging/                 # 桌面入口、图标、RPM spec 与构建脚本
+├── packaging/                 # 桌面入口、图标、Arch PKGBUILD、RPM spec 与构建脚本
 ├── tests/                     # 协议、会话、GUI、托盘、HTTP API 与 i18n 测试
 ├── docs/screenshots/          # README 截图
 └── LICENSE                    # MIT 许可证
@@ -230,7 +250,9 @@ GUI 测试需要可用的图形显示环境（`DISPLAY` 或 `WAYLAND_DISPLAY`）
 - 未实现全局热键；Wayland 限制全局快捷键，可结合桌面快捷键与 HTTP API 使用。
 - 界面为 GTK 4 / libadwaita；KDE Plasma 集成依赖原生 StatusNotifierItem / DBusMenu 协议与桌面入口，暂时没有独立的 Qt 版本。
 - 佩戴检测、手势配置和耳机内置 EQ 当前 RCSP 实现尚未暴露；EQ 由 EasyEffects 作用于 Linux 系统音频。
-- 多耳机配置、配对向导、ARM64 安装包尚未提供。
+- 多耳机配置与配对向导尚未提供。
+- ARM64 安装包为实验性构建：仅在模拟环境中完成打包和基础检查，尚未在实体 ARM64 硬件上验证。
+- “Smart noise” 不再单独列出：在测试固件中它与自适应降噪（`0x25`）指向同一配置项。
 
 ## 故障排除
 
