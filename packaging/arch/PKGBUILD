@@ -12,7 +12,7 @@ optdepends=(
     'flatpak: install EasyEffects from Flathub inside the app'
 )
 source=("$pkgname-$pkgver.tar.gz::https://github.com/HansZC/MibudsControllerforLinux/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('66fba6163c8bfcd5245b90d61691f9722e1130f6ad9d1851ebef8eddcb038b66')
+sha256sums=('bb16094dcdb9377f33e8a558c26bf98e4acd632cc9e2873394395209891f3538')
 
 package() {
     cd "$srcdir/MibudsControllerforLinux-$pkgver"
