@@ -25,15 +25,40 @@ from .audio import (
 from .client import RcspClient
 from .http_api import ControlApiServer
 from .i18n import set_language, t
-from .protocol import RcspAncModes
+from .protocol import ConfigId, RcspAncModes
 from .settings import Settings
 
 CONFIG_CONTROLS = (
-    ("0x25", "Adaptive ANC", "Let the earbuds adjust noise cancelling to your surroundings.", 0x25),
-    ("0x66", "Smart noise", "Automatically adapt noise handling to the environment.", 0x66),
-    ("0x1D", "Spatial audio", "Enable spatial audio rendering.", 0x1D),
+    ("0x25", "Adaptive ANC", "Let the earbuds adjust noise cancelling to your surroundings.", int(ConfigId.ADAPTIVE_ANC)),
 )
 BATTERY_NAMES = {"left": "Left earbud", "right": "Right earbud", "case": "Charging case"}
+SPATIAL_AUDIO_MODES = (("Xiaomi spatial audio", 0), ("Dolby spatial audio", 1))
+SPATIAL_SCENES = (
+    ("Off", None),
+    ("Standard", 1),
+    ("Music", 2),
+    ("Video", 3),
+    ("Game", 4),
+    ("Audiobook", 5),
+)
+
+
+def _config_hex(configs: object, key: str) -> str:
+    if not isinstance(configs, dict):
+        return ""
+    entry = configs.get(key)
+    if not isinstance(entry, dict):
+        return ""
+    return str(entry.get("value", ""))
+
+
+def _first_hex_byte(value: str) -> int | None:
+    if not value:
+        return None
+    try:
+        return int(value[:2], 16)
+    except ValueError:
+        return None
 
 
 class DemoSession:
@@ -56,9 +81,11 @@ class DemoSession:
             "run_info": {"anc_mode": int(RcspAncModes.OFF)},
             "configs": {
                 "0x1D": {"reported_id": 0x1D, "value": "00"},
+                "0x1E": {"reported_id": 0x1E, "value": "00"},
                 "0x25": {"reported_id": 0x25, "value": "00"},
                 "0x2F": {"reported_id": 0x2F, "value": "00"},
-                "0x66": {"reported_id": 0x66, "value": "00"},
+                "0x36": {"reported_id": 0x36, "value": "00"},
+                "0x68": {"reported_id": 0x68, "value": "00"},
             },
         }
 
@@ -77,6 +104,11 @@ class DemoSession:
             "reported_id": config_id,
             "value": value.hex(),
         }
+        if config_id == int(ConfigId.SPATIAL_AUDIO_SWITCH):
+            self.state["configs"]["0x1E"] = {
+                "reported_id": int(ConfigId.SPATIAL_AUDIO_BITMAP),
+                "value": value.hex(),
+            }
         return 0
 
     def set_low_latency(self, enabled: bool) -> int:
@@ -115,6 +147,18 @@ class ControllerWindow(Adw.ApplicationWindow):
         self.config_switches: dict[str, tuple[Adw.SwitchRow, int]] = {}
         self._config_supported: dict[str, bool] = {}
         self._language_choices: list[tuple[str, str]] = []
+        self.spatial_row: Adw.ActionRow | None = None
+        self.spatial_dialog: Adw.Dialog | None = None
+        self.spatial_switch: Adw.SwitchRow | None = None
+        self.spatial_audio_mode_row: Adw.ComboRow | None = None
+        self.spatial_head_row: Adw.SwitchRow | None = None
+        self.spatial_surround_row: Adw.SwitchRow | None = None
+        self.spatial_scene_row: Adw.ComboRow | None = None
+        self._spatial_supported = False
+        self._spatial_mode_supported = False
+        self._spatial_scene_supported = False
+        self._spatial_state = False
+        self._spatial_audio_mode = 0
 
         self.set_title(t("MiBuds Controller"))
         self.set_default_size(980, 720)
@@ -348,6 +392,15 @@ class ControllerWindow(Adw.ApplicationWindow):
             controls.add(row)
             self.config_switches[key] = (row, config_id)
             self._config_supported[key] = False
+        self.spatial_row = Adw.ActionRow(
+            title=t("Spatial audio"),
+            subtitle=t("Enable spatial audio rendering."),
+        )
+        self.spatial_row.set_activatable(True)
+        self.spatial_row.set_sensitive(False)
+        self.spatial_row.add_suffix(Gtk.Image.new_from_icon_name("go-next-symbolic"))
+        self.spatial_row.connect("activated", self._open_spatial_dialog)
+        controls.add(self.spatial_row)
         page.add(controls)
         self.stack.add_named(page, "sound")
         stack_page = self.stack.get_page(page)
@@ -1131,7 +1184,7 @@ class ControllerWindow(Adw.ApplicationWindow):
         title = row.get_title()
         self._run_worker(
             t("Updating {name}", name=title),
-            lambda: self._write_config(config_id, bytes((1 if enabled else 0,))),
+            lambda: self._write_config_switch(config_id, enabled),
             self._apply_state,
             lambda _error: self._apply_state(self.last_state),
         )
@@ -1141,22 +1194,273 @@ class ControllerWindow(Adw.ApplicationWindow):
             return
         row, _config_id = self.config_switches[key]
         configs = self.last_state.get("configs", {}) if isinstance(self.last_state, dict) else {}
-        value = ""
-        if isinstance(configs, dict):
-            entry = configs.get(key)
-            if isinstance(entry, dict):
-                value = str(entry.get("value", ""))
+        value = _config_hex(configs, key)
         self.syncing = True
         try:
             row.set_active(bool(value) and int(value[:2], 16) != 0)
         finally:
             self.syncing = False
 
-    def _write_config(self, config_id: int, value: bytes) -> dict[str, object]:
+    def _write_config_switch(self, config_id: int, enabled: bool) -> dict[str, object]:
+        return self._write_config(config_id, bytes((1 if enabled else 0,)))
+
+    def _write_config(self, config_id: int, value: bytes, delay: float = 0.3) -> dict[str, object]:
         assert self.client is not None
         self.client.set_config(config_id, value)
-        time.sleep(0.3)
+        time.sleep(delay)
         return self.client.read_state()
+
+    def _open_spatial_dialog(self, _row=None) -> None:
+        if self.spatial_dialog is None:
+            self._build_spatial_dialog()
+        assert self.spatial_dialog is not None
+        self._update_spatial_dialog(self.last_state)
+        self.spatial_dialog.present(self)
+
+    def _build_spatial_dialog(self) -> None:
+        dialog = Adw.Dialog()
+        dialog.set_title(t("Spatial audio"))
+        dialog.set_content_width(420)
+        dialog.set_content_height(560)
+        toolbar = Adw.ToolbarView()
+        header = Adw.HeaderBar()
+        header.set_title_widget(Adw.WindowTitle(title=t("Spatial audio")))
+        toolbar.add_top_bar(header)
+        page = Adw.PreferencesPage()
+        group = Adw.PreferencesGroup(
+            title=t("Spatial audio"),
+            description=t("Configure immersive audio, head tracking and scene rendering."),
+        )
+        self.spatial_switch = Adw.SwitchRow(
+            title=t("Immersive sound"),
+            subtitle=t("Adds immersion and a sense of space when listening."),
+        )
+        self.spatial_switch.connect("notify::active", self._on_spatial_switch_changed)
+        group.add(self.spatial_switch)
+
+        self.spatial_audio_mode_row = Adw.ComboRow(title=t("Audio mode"))
+        self.spatial_audio_mode_row.set_model(Gtk.StringList.new([t(label) for label, _value in SPATIAL_AUDIO_MODES]))
+        self.spatial_audio_mode_row.connect("notify::selected", self._on_spatial_audio_mode_changed)
+        group.add(self.spatial_audio_mode_row)
+
+        self.spatial_head_row = Adw.SwitchRow(
+            title=t("Head tracking"),
+            subtitle=t("Keeps sound anchored in space and stable in direction when you turn your head."),
+        )
+        self.spatial_head_row.connect("notify::active", self._on_spatial_head_changed)
+        group.add(self.spatial_head_row)
+
+        self.spatial_surround_row = Adw.SwitchRow(
+            title=t("Virtual surround"),
+            subtitle=t("Adds a virtual surround sound effect."),
+        )
+        self.spatial_surround_row.connect("notify::active", self._on_spatial_surround_changed)
+        group.add(self.spatial_surround_row)
+
+        self.spatial_scene_row = Adw.ComboRow(title=t("Scene rendering"))
+        self.spatial_scene_row.set_model(Gtk.StringList.new([t(label) for label, _value in SPATIAL_SCENES]))
+        self.spatial_scene_row.connect("notify::selected", self._on_spatial_scene_changed)
+        group.add(self.spatial_scene_row)
+
+        page.add(group)
+        toolbar.set_content(page)
+        dialog.set_child(toolbar)
+        self.spatial_dialog = dialog
+
+    @staticmethod
+    def _spatial_raw(configs: object) -> int | None:
+        return _first_hex_byte(_config_hex(configs, "0x1E"))
+
+    def _update_spatial_dialog(self, state: dict[str, object]) -> None:
+        was_syncing = self.syncing
+        self.syncing = True
+        try:
+            configs = state.get("configs", {}) if isinstance(state, dict) else {}
+            raw = self._spatial_raw(configs)
+            connected = self.client is not None
+            busy = self.busy
+            self._spatial_supported = raw is not None
+            enabled = bool(raw & 0x01) if raw is not None else False
+            head = bool(raw & 0x08) if raw is not None else False
+            surround = bool(raw & 0x10) if raw is not None else False
+            mode_value = _first_hex_byte(_config_hex(configs, "0x68"))
+            mode_supported = mode_value in (0, 1)
+            mode_index = 1 if mode_value == 1 else 0
+            scene_hex = _config_hex(configs, "0x36")
+            scene_data = b""
+            if scene_hex:
+                try:
+                    scene_data = bytes.fromhex(scene_hex)
+                except ValueError:
+                    scene_data = b""
+            scene_supported = bool(scene_data)
+            scene_enabled = bool(scene_data) and scene_data[0] == 1
+            scene_index = 0
+            if scene_enabled and len(scene_data) > 1 and 1 <= scene_data[1] <= 5:
+                scene_index = scene_data[1]
+            self._spatial_state = enabled
+            self._spatial_mode_supported = mode_supported
+            self._spatial_scene_supported = scene_supported
+            self._spatial_audio_mode = mode_index
+
+            if self.spatial_row is not None:
+                self.spatial_row.set_sensitive(connected and not busy and raw is not None)
+                if not connected:
+                    self.spatial_row.set_subtitle(t("Enable spatial audio rendering."))
+                elif raw is None:
+                    self.spatial_row.set_subtitle(t("Not supported by this device"))
+                else:
+                    self.spatial_row.set_subtitle(t("Spatial audio on") if enabled else t("Spatial audio off"))
+
+            if self.spatial_switch is not None:
+                self.spatial_switch.set_sensitive(connected and not busy and raw is not None)
+                self.spatial_switch.set_subtitle(
+                    t("Adds immersion and a sense of space when listening.")
+                    if raw is not None
+                    else (t("Not supported by this device") if connected else t("Adds immersion and a sense of space when listening."))
+                )
+                self.spatial_switch.set_active(enabled)
+            if self.spatial_audio_mode_row is not None:
+                self.spatial_audio_mode_row.set_sensitive(
+                    connected and not busy and raw is not None and enabled and mode_supported
+                )
+                self.spatial_audio_mode_row.set_subtitle(
+                    t("Select the spatial audio engine.")
+                    if mode_supported
+                    else (t("Not supported by this device") if connected else "")
+                )
+                self.spatial_audio_mode_row.set_selected(mode_index if mode_supported else 0)
+            if self.spatial_head_row is not None:
+                self.spatial_head_row.set_sensitive(connected and not busy and raw is not None and enabled)
+                self.spatial_head_row.set_subtitle(t("Keeps sound anchored in space and stable in direction when you turn your head."))
+                self.spatial_head_row.set_active(head)
+            if self.spatial_surround_row is not None:
+                self.spatial_surround_row.set_sensitive(connected and not busy and raw is not None and enabled)
+                self.spatial_surround_row.set_subtitle(t("Adds a virtual surround sound effect."))
+                self.spatial_surround_row.set_active(surround)
+            if self.spatial_scene_row is not None:
+                scene_allowed = raw is not None and enabled and (not mode_supported or mode_index == 0)
+                self.spatial_scene_row.set_sensitive(connected and not busy and scene_supported and scene_allowed)
+                if not scene_supported:
+                    self.spatial_scene_row.set_subtitle(
+                        t("Not supported by this device") if connected else ""
+                    )
+                elif not mode_supported or mode_index == 0:
+                    self.spatial_scene_row.set_subtitle(
+                        t("Adjusts the earbuds' sound balance for different content.")
+                    )
+                else:
+                    self.spatial_scene_row.set_subtitle(t("Available with Xiaomi spatial audio."))
+                self.spatial_scene_row.set_selected(scene_index)
+        finally:
+            self.syncing = was_syncing
+
+    def _restore_spatial_dialog(self) -> None:
+        if self.spatial_dialog is not None:
+            self._update_spatial_dialog(self.last_state)
+
+    def _write_spatial_bitmap(
+        self,
+        enabled: bool | None = None,
+        head: bool | None = None,
+        surround: bool | None = None,
+    ) -> dict[str, object]:
+        assert self.client is not None
+        configs = self.last_state.get("configs", {}) if isinstance(self.last_state, dict) else {}
+        raw = self._spatial_raw(configs)
+        current_enabled = bool(raw & 0x01) if raw is not None else False
+        current_head = bool(raw & 0x08) if raw is not None else False
+        current_surround = bool(raw & 0x10) if raw is not None else False
+        preference = ((raw >> 1) & 0x03) if raw is not None else 1
+        target_enabled = current_enabled if enabled is None else enabled
+        if not target_enabled:
+            value = 0x00
+        else:
+            if raw in (None, 0):
+                preference = 1
+            target_head = current_head if head is None else head
+            target_surround = current_surround if surround is None else surround
+            value = (
+                0x01
+                | ((preference & 0x03) << 1)
+                | (0x08 if target_head else 0x00)
+                | (0x10 if target_surround else 0x00)
+            )
+        self.client.set_config(int(ConfigId.SPATIAL_AUDIO_SWITCH), bytes((value,)))
+        time.sleep(0.4)
+        return self.client.read_state()
+
+    def _on_spatial_switch_changed(self, row: Adw.SwitchRow, _param) -> None:
+        if self.syncing or self.busy or self.client is None:
+            if self.client is None or self.busy:
+                self._restore_spatial_dialog()
+            return
+        enabled = row.get_active()
+        self._run_worker(
+            t("Updating {name}", name=t("Spatial audio")),
+            lambda: self._write_spatial_bitmap(enabled=enabled),
+            self._apply_state,
+            lambda _error: self._apply_state(self.last_state),
+        )
+
+    def _on_spatial_head_changed(self, row: Adw.SwitchRow, _param) -> None:
+        if self.syncing or self.busy or self.client is None:
+            if self.client is None or self.busy:
+                self._restore_spatial_dialog()
+            return
+        head = row.get_active()
+        self._run_worker(
+            t("Updating {name}", name=t("Head tracking")),
+            lambda: self._write_spatial_bitmap(head=head),
+            self._apply_state,
+            lambda _error: self._apply_state(self.last_state),
+        )
+
+    def _on_spatial_surround_changed(self, row: Adw.SwitchRow, _param) -> None:
+        if self.syncing or self.busy or self.client is None:
+            if self.client is None or self.busy:
+                self._restore_spatial_dialog()
+            return
+        surround = row.get_active()
+        self._run_worker(
+            t("Updating {name}", name=t("Virtual surround")),
+            lambda: self._write_spatial_bitmap(surround=surround),
+            self._apply_state,
+            lambda _error: self._apply_state(self.last_state),
+        )
+
+    def _on_spatial_audio_mode_changed(self, row: Adw.ComboRow, _param) -> None:
+        if self.syncing or self.busy or self.client is None:
+            if self.client is None or self.busy:
+                self._restore_spatial_dialog()
+            return
+        index = row.get_selected()
+        if not 0 <= index < len(SPATIAL_AUDIO_MODES):
+            return
+        mode = SPATIAL_AUDIO_MODES[index][1]
+        self._run_worker(
+            t("Updating {name}", name=t("Audio mode")),
+            lambda: self._write_config(int(ConfigId.DOLBY_AUDIO_SPATIAL_MODE), bytes((mode,)), 0.4),
+            self._apply_state,
+            lambda _error: self._apply_state(self.last_state),
+        )
+
+    def _on_spatial_scene_changed(self, row: Adw.ComboRow, _param) -> None:
+        if self.syncing or self.busy or self.client is None:
+            if self.client is None or self.busy:
+                self._restore_spatial_dialog()
+            return
+        index = row.get_selected()
+        if not 0 <= index < len(SPATIAL_SCENES):
+            return
+        scene = SPATIAL_SCENES[index][1]
+        payload = bytes((0,)) if scene is None else bytes((1, int(scene)))
+        self._run_worker(
+            t("Updating {name}", name=t("Scene rendering")),
+            lambda: self._write_config(int(ConfigId.SCENE_RENDERING), payload, 0.4),
+            self._apply_state,
+            lambda _error: self._apply_state(self.last_state),
+        )
 
     @staticmethod
     def _config_subtitle(key: str) -> str:
@@ -1237,6 +1541,7 @@ class ControllerWindow(Adw.ApplicationWindow):
             if low_latency is not None:
                 self.low_latency = low_latency
                 self.low_latency_row.set_active(low_latency)
+            self._update_spatial_dialog(state)
             self.channel_row.set_subtitle(str(self.channel or "--"))
             if self.tray is not None:
                 self.tray.update_details(battery_summary, anc, low_latency)
@@ -1299,6 +1604,8 @@ class ControllerWindow(Adw.ApplicationWindow):
         self.low_latency_row.set_sensitive(control_sensitive)
         for key, (row, _config_id) in self.config_switches.items():
             row.set_sensitive(control_sensitive and self._config_supported.get(key, False))
+        if self.spatial_row is not None:
+            self.spatial_row.set_sensitive(control_sensitive and self._spatial_supported)
         self.mini_disconnect.set_sensitive(connected and not self.busy)
         self.mini_title.set_label(self.device.name if self.device and connected else t("Xiaomi earbuds"))
         self.mini_status.set_label(t("Connected") if connected else (t("Waiting for reconnect") if self.retry_pending else t("Disconnected")))
@@ -1449,7 +1756,15 @@ class ControllerWindow(Adw.ApplicationWindow):
             if self.client is None or self.busy:
                 return False
             key = f"0x{config_id:02X}"
-            if key == "0x2F" and value_hex in ("00", "01"):
+            if key == "0x1D" and value_hex in ("00", "01") and self._spatial_supported:
+                enabled = value_hex == "01"
+                self._run_worker(
+                    t("Updating {name}", name=t("Spatial audio")),
+                    lambda: self._write_spatial_bitmap(enabled=enabled),
+                    self._apply_state,
+                    lambda _error: self._apply_state(self.last_state),
+                )
+            elif key == "0x2F" and value_hex in ("00", "01"):
                 desired = value_hex == "01"
                 if self.low_latency_row.get_active() == desired:
                     self._on_low_latency_changed(self.low_latency_row, None)

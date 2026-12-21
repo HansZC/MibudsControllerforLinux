@@ -124,6 +124,7 @@ class GuiTests(unittest.TestCase):
         self.assertEqual(self.window.stack.get_visible_child_name(), "log")
 
     def test_device_controls_round_trip(self) -> None:
+        self.assertNotIn("0x66", self.window.config_switches)
         row = self.window.config_switches["0x25"][0]
         self.assertTrue(row.get_sensitive())
         row.set_active(True)
@@ -133,6 +134,41 @@ class GuiTests(unittest.TestCase):
         row.set_active(False)
         self._wait_idle()
         self.assertEqual(self.window.last_state["configs"]["0x25"]["value"], "00")
+
+    def test_spatial_audio_dialog_controls(self) -> None:
+        self.window._open_spatial_dialog()
+        self.assertIsNotNone(self.window.spatial_dialog)
+        self.assertTrue(self.window.spatial_row.get_sensitive())
+        self.window.spatial_switch.set_active(True)
+        self._wait_idle()
+        self.assertEqual(self.window.last_state["configs"]["0x1E"]["value"], "03")
+        self.assertTrue(self.window.spatial_switch.get_active())
+        self.assertTrue(self.window.spatial_head_row.get_sensitive())
+        self.assertTrue(self.window.spatial_surround_row.get_sensitive())
+
+        self.window.spatial_head_row.set_active(True)
+        self._wait_idle()
+        self.assertEqual(self.window.last_state["configs"]["0x1E"]["value"], "0b")
+        self.assertTrue(self.window.spatial_head_row.get_active())
+        self.window.spatial_surround_row.set_active(True)
+        self._wait_idle()
+        self.assertEqual(self.window.last_state["configs"]["0x1E"]["value"], "1b")
+        self.assertTrue(self.window.spatial_surround_row.get_active())
+
+        self.window.spatial_scene_row.set_selected(2)
+        self._wait_idle()
+        self.assertEqual(self.window.last_state["configs"]["0x36"]["value"], "0102")
+        self.window.spatial_audio_mode_row.set_selected(1)
+        self._wait_idle()
+        self.assertEqual(self.window.last_state["configs"]["0x68"]["value"], "01")
+        self.assertFalse(self.window.spatial_scene_row.get_sensitive())
+
+        self.window.spatial_switch.set_active(False)
+        self._wait_idle()
+        self.assertEqual(self.window.last_state["configs"]["0x1E"]["value"], "00")
+        self.assertFalse(self.window.spatial_switch.get_active())
+        self.assertFalse(self.window.spatial_head_row.get_sensitive())
+        self.assertFalse(self.window.spatial_surround_row.get_sensitive())
 
     def test_anc_updates_tray_icon(self) -> None:
         if self.window.tray is None:

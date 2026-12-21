@@ -4,7 +4,7 @@
 
 MiBudsController Linux 是一个使用 Python、GTK 4 和 libadwaita 开发的 Linux 桌面应用。项目参考了 [FallenLeeee/MiBudsController](https://github.com/FallenLeeee/MiBudsController) 的 Windows 实现，并参考 [OpenFreebuds](https://github.com/melianmiko/OpenFreebuds) 的桌面托盘控制理念：动态托盘图标、电量显示、降噪快捷设置、后台刷新、低电量通知和本地 HTTP 控制接口。
 
-当前版本：**0.3.0**
+当前版本：**0.3.1**
 
 English: [README.md](README.md)
 
@@ -17,7 +17,7 @@ English: [README.md](README.md)
 - 固件版本、VID/PID 和连接通道显示
 - 降噪模式切换：关闭、降噪、通透
 - 低延迟模式开关
-- 通过 RCSP 读写的更多设备控制项：自适应降噪、智能降噪、空间音频（仅设备支持时可用）
+- 通过 RCSP 读写的更多设备控制项：自适应降噪，以及空间音频二级菜单（沉浸声、小米 / 杜比音频模式、头部追踪、虚拟环绕、场景渲染；仅设备支持时可用）
 - 自动重连与指数退避、启动时自动连接上次设备
 - 系统托盘（StatusNotifierItem + DBusMenu）：
   - 图标随当前降噪模式变化
@@ -88,8 +88,8 @@ RFCOMM 通道由设备动态决定，不硬编码。Redmi Buds 8 Pro 在测试�
 
 ### AppImage
 ```bash
-chmod +x MiBudsController-0.3.0-x86_64.AppImage
-./MiBudsController-0.3.0-x86_64.AppImage
+chmod +x MiBudsController-0.3.1-x86_64.AppImage
+./MiBudsController-0.3.1-x86_64.AppImage
 ```
 AppImage 已包含 Python、GTK 4、libadwaita 和蓝牙相关运行库，但仍需要宿主系统提供兼容的 glibc、D-Bus 和 BlueZ。当前 AppImage 在 Fedora 45 上构建；较旧的系统可能因 glibc 版本不足而无法运行。
 
@@ -100,7 +100,7 @@ sudo rpmkeys --import ./mibuds-controller-signing-key.asc
 ```
 再安装 RPM：
 ```bash
-sudo dnf install ./mibuds-controller-0.3.0-1.fc45.noarch.rpm
+sudo dnf install ./mibuds-controller-0.3.1-1.fc45.noarch.rpm
 ```
 签名公钥指纹：
 ```text
@@ -109,7 +109,7 @@ EAC41C9F4C8C63F97F98710A7CCBE5B4D4FED2BE
 
 ### Debian / Ubuntu 系 DEB
 ```bash
-sudo apt install ./mibuds-controller_0.3.0-1_amd64.deb
+sudo apt install ./mibuds-controller_0.3.1-1_amd64.deb
 ```
 
 ### 从源码运行
@@ -215,7 +215,7 @@ GUI 测试需要可用的图形显示环境（`DISPLAY` 或 `WAYLAND_DISPLAY`）
 - GNOME Wayland 不向应用上报原生最小化状态，原生最小化无法隐藏到托盘。
 - 未实现全局热键；Wayland 限制全局快捷键，可结合桌面快捷键与 HTTP API 使用。
 - 界面为 GTK 4 / libadwaita；KDE Plasma 集成依赖原生 StatusNotifierItem / DBusMenu 协议与桌面入口，暂时没有独立的 Qt 版本。
-- 空间音频、佩戴检测、手势配置和耳机内置 EQ 当前 RCSP 实现尚未暴露；EQ 由 EasyEffects 作用于 Linux 系统音频。
+- 佩戴检测、手势配置和耳机内置 EQ 当前 RCSP 实现尚未暴露；EQ 由 EasyEffects 作用于 Linux 系统音频。
 - 多耳机配置、配对向导、ARM64 安装包尚未提供。
 
 ## 故障排除

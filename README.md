@@ -4,7 +4,7 @@
 
 MiBudsController Linux is a desktop application written in Python with GTK 4 and libadwaita. It is inspired by [FallenLeeee/MiBudsController](https://github.com/FallenLeeee/MiBudsController) (Windows) and follows the feature ideas of [OpenFreebuds](https://github.com/melianmiko/OpenFreebuds) (desktop tray controller for wireless earbuds): a live system tray icon, battery readouts, quick noise-control actions, background refresh, notifications and a local HTTP API for scripting.
 
-Current version: **0.3.0**
+Current version: **0.3.1**
 
 中文文档：[README.zh-CN.md](README.zh-CN.md)
 
@@ -17,7 +17,7 @@ Current version: **0.3.0**
 - Firmware version, VID/PID and RFCOMM channel display
 - Noise cancelling modes: Off / Noise cancelling / Transparency
 - Low latency mode toggle
-- Extra device controls over RCSP: Adaptive ANC, Smart noise, Spatial audio (shown only when the earbuds report them)
+- Extra device controls over RCSP: Adaptive ANC and a Spatial audio sub-menu (immersive sound, Xiaomi / Dolby audio mode, head tracking, virtual surround and scene rendering; shown only when the earbuds report them)
 - Automatic reconnect with exponential backoff, connect on startup
 - System tray (StatusNotifierItem + DBusMenu):
   - icon changes with the active noise cancelling mode
@@ -88,8 +88,8 @@ The RFCOMM channel is resolved dynamically. Redmi Buds 8 Pro used channel `28` o
 
 ### AppImage
 ```bash
-chmod +x MiBudsController-0.3.0-x86_64.AppImage
-./MiBudsController-0.3.0-x86_64.AppImage
+chmod +x MiBudsController-0.3.1-x86_64.AppImage
+./MiBudsController-0.3.1-x86_64.AppImage
 ```
 
 The AppImage bundles Python, GTK 4, libadwaita and Bluetooth libraries, but still needs a compatible glibc, D-Bus and BlueZ from the host. It was built on Fedora 45; older systems may fail due to the glibc version.
@@ -101,7 +101,7 @@ sudo rpmkeys --import ./mibuds-controller-signing-key.asc
 ```
 Then install:
 ```bash
-sudo dnf install ./mibuds-controller-0.3.0-1.fc45.noarch.rpm
+sudo dnf install ./mibuds-controller-0.3.1-1.fc45.noarch.rpm
 ```
 Signing key fingerprint:
 ```text
@@ -110,7 +110,7 @@ EAC41C9F4C8C63F97F98710A7CCBE5B4D4FED2BE
 
 ### Debian / Ubuntu DEB
 ```bash
-sudo apt install ./mibuds-controller_0.3.0-1_amd64.deb
+sudo apt install ./mibuds-controller_0.3.1-1_amd64.deb
 ```
 
 ### From source
@@ -214,7 +214,7 @@ GUI tests need an available display (`DISPLAY` or `WAYLAND_DISPLAY`) and tray te
 - GNOME Wayland does not expose native minimize state, so native minimize cannot hide to the tray.
 - Global hotkeys are not implemented; on Wayland global shortcuts are restricted. Use the HTTP API together with desktop shortcut tools if needed.
 - The interface is GTK 4 / libadwaita. KDE Plasma integration relies on the native StatusNotifierItem/DBusMenu protocols and desktop entry integration; there is no separate Qt build yet.
-- Spatial audio, in-ear detection, gesture configuration and in-device EQ are not exposed by the currently known RCSP implementation; EQ is provided via EasyEffects for Linux system audio.
+- In-ear detection, gesture configuration and in-device EQ are not exposed by the currently known RCSP implementation; EQ is provided via EasyEffects for Linux system audio.
 - Multi-device profiles, a pairing wizard and ARM64 packages are not included.
 
 ## Troubleshooting

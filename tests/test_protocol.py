@@ -7,6 +7,7 @@ import unittest
 
 from mibuds_probe.client import ProtocolTimeout, RcspClient
 from mibuds_probe.protocol import (
+    ConfigId,
     Frame,
     FrameParser,
     MessageType,
@@ -147,6 +148,43 @@ class ClientTests(unittest.TestCase):
             self.assertEqual(low_latency.payload, b"\x03\x00\x2f\x01")
         finally:
             client.close()
+
+    def test_read_state_reads_adaptive_anc_config(self) -> None:
+        transport = FakeTransport()
+        client = RcspClient(transport, timeout=0.5)
+        client.start()
+        stop = threading.Event()
+        requested_configs: list[int] = []
+
+        def respond() -> None:
+            while not stop.is_set():
+                try:
+                    frame = transport.wait_for_frame(timeout=0.1)
+                except AssertionError:
+                    continue
+                if frame.opcode == Opcode.GET_RUN_INFO:
+                    payload = b"\x02\x09\x01"
+                elif frame.opcode == Opcode.GET_CONFIG:
+                    config_id = frame.payload[1]
+                    requested_configs.append(config_id)
+                    payload = bytes((0, 0, config_id, 1))
+                else:
+                    payload = b""
+                transport.receive(Frame(MessageType.RESPONSE, frame.opcode, frame.sequence, payload))
+
+        responder = threading.Thread(target=respond, daemon=True)
+        responder.start()
+        try:
+            state = client.read_state()
+        finally:
+            stop.set()
+            responder.join(timeout=2)
+            client.close()
+        self.assertIn(int(ConfigId.ADAPTIVE_ANC), requested_configs)
+        self.assertEqual(
+            state["configs"]["0x25"],
+            {"reported_id": int(ConfigId.ADAPTIVE_ANC), "value": "01"},
+        )
 
     def test_unexpected_disconnect_notifies(self) -> None:
         transport = FakeTransport()

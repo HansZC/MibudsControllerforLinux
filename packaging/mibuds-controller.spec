@@ -1,5 +1,5 @@
 Name:           mibuds-controller
-Version:        0.3.0
+Version:        0.3.1
 Release:        1%{?dist}
 Summary:        Linux controller for Redmi Buds 8 Pro
 
@@ -47,6 +47,13 @@ install -m 0644 packaging/mibuds-controller.svg %{buildroot}%{_datadir}/icons/hi
 %{_datadir}/icons/hicolor/scalable/apps/mibuds-controller.svg
 
 %changelog
+* Mon Dec 21 2026 MiBudsController Linux Contributors - 0.3.1-1
+- Fix Adaptive ANC config readback and remove duplicate Smart noise control
+- Fix Spatial audio write/read channels (write 0x1D, read back 0x1E)
+- Add a Spatial audio sub-menu with immersive sound, Xiaomi/Dolby audio mode,
+  head tracking, virtual surround and scene rendering
+- Add protocol test coverage for Adaptive ANC configuration
+
 * Mon Dec 21 2026 MiBudsController Linux Contributors - 0.3.0-1
 - Localize the interface: English by default, Simplified Chinese selectable
 - Add dynamic tray icon per ANC mode, battery label, low latency menu item
