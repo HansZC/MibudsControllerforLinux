@@ -117,6 +117,13 @@ class GuiTests(unittest.TestCase):
         self.window.mini_close.emit("clicked")
         self.assertFalse(self.window.mini_window.get_visible())
 
+    def test_mini_panel_main_button_closes_panel(self) -> None:
+        self.window.toggle_mini()
+        self.assertTrue(self.window.mini_window.get_visible())
+        self.window.mini_main.emit("clicked")
+        self.assertFalse(self.window.mini_window.get_visible())
+        self.assertTrue(self.window.get_visible())
+
     def test_page_navigation(self) -> None:
         self.window.stack.set_visible_child_name("sound")
         self.assertEqual(self.window.stack.get_visible_child_name(), "sound")

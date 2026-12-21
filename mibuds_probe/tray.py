@@ -26,11 +26,11 @@ SNI_XML = """
     <property name=\"Status\" type=\"s\" access=\"read\"/>
     <property name=\"Menu\" type=\"o\" access=\"read\"/>
     <property name=\"IconName\" type=\"s\" access=\"read\"/>
-    <property name=\"IconThemePath\" type=\"as\" access=\"read\"/>
+    <property name=\"IconThemePath\" type=\"s\" access=\"read\"/>
     <property name=\"AttentionIconName\" type=\"s\" access=\"read\"/>
     <property name=\"OverlayIconName\" type=\"s\" access=\"read\"/>
     <property name=\"XAyatanaLabel\" type=\"s\" access=\"read\"/>
-    <property name=\"ToolTip\" type=\"(sa{sv})\" access=\"read\"/>
+    <property name=\"ToolTip\" type=\"(sa(iiay)ss)\" access=\"read\"/>
     <property name=\"ItemIsMenu\" type=\"b\" access=\"read\"/>
     <signal name=\"NewTitle\"/>
     <signal name=\"NewIcon\"/>
@@ -98,11 +98,11 @@ class TrayService:
             "Status": GLib.Variant("s", "Active"),
             "Menu": GLib.Variant("o", "/MenuBar"),
             "IconName": GLib.Variant("s", icon),
-            "IconThemePath": GLib.Variant("as", [str(ICON_THEME_DIR)]),
+            "IconThemePath": GLib.Variant("s", str(ICON_THEME_DIR)),
             "AttentionIconName": GLib.Variant("s", "dialog-warning-symbolic"),
             "OverlayIconName": GLib.Variant("s", ""),
             "XAyatanaLabel": GLib.Variant("s", ""),
-            "ToolTip": GLib.Variant("(sa{sv})", (icon, {"title": GLib.Variant("s", self._title), "text": GLib.Variant("s", self._status_text)})),
+            "ToolTip": GLib.Variant("(sa(iiay)ss)", (icon, [], self._title, self._status_text)),
             "ItemIsMenu": GLib.Variant("b", False),
         }
         self._sni_registration = self._connection.register_object("/StatusNotifierItem", self._sni, self._sni_method, self._sni_property, None)
@@ -167,10 +167,13 @@ class TrayService:
         self._properties["IconName"] = GLib.Variant("s", icon)
         self._properties["XAyatanaLabel"] = GLib.Variant("s", self._battery_label())
         self._properties["ToolTip"] = GLib.Variant(
-            "(sa{sv})",
-            (icon, {"title": GLib.Variant("s", self._title), "text": GLib.Variant("s", self._tooltip_text())}),
+            "(sa(iiay)ss)",
+            (icon, [], self._title, self._tooltip_text()),
         )
         self._emit_properties_changed(("Title", "IconName", "XAyatanaLabel", "ToolTip"))
+        self._emit_sni_signal("NewTitle")
+        self._emit_sni_signal("NewIcon")
+        self._emit_sni_signal("NewToolTip")
 
     def _emit_properties_changed(self, names: tuple[str, ...]) -> None:
         changed = {name: self._properties[name] for name in names}
@@ -180,6 +183,15 @@ class TrayService:
             "org.freedesktop.DBus.Properties",
             "PropertiesChanged",
             GLib.Variant("(sa{sv}as)", ("org.kde.StatusNotifierItem", changed, [])),
+        )
+
+    def _emit_sni_signal(self, name: str, parameters: GLib.Variant | None = None) -> None:
+        self._connection.emit_signal(
+            None,
+            "/StatusNotifierItem",
+            "org.kde.StatusNotifierItem",
+            name,
+            parameters,
         )
 
     def _emit_menu_changed(self) -> None:

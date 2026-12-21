@@ -98,6 +98,37 @@ class TrayTests(unittest.TestCase):
         self.assertTrue(received)
         self.assertEqual(received[0]["IconName"], "mibuds-off-symbolic")
 
+    def test_update_emits_sni_new_signals(self) -> None:
+        monitor = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        received: list[str] = []
+
+        def on_signal(_connection, _sender, path, interface, signal, _parameters) -> None:
+            if path == "/StatusNotifierItem" and interface == "org.kde.StatusNotifierItem":
+                received.append(signal)
+
+        subscription = monitor.signal_subscribe(
+            None,
+            "org.kde.StatusNotifierItem",
+            None,
+            "/StatusNotifierItem",
+            None,
+            Gio.DBusSignalFlags.NONE,
+            on_signal,
+        )
+        try:
+            self.tray.update("REDMI Buds 8 Pro", "RCSP connected", True)
+            context = GLib.MainContext.default()
+            deadline = time.monotonic() + 3
+            while len(received) < 3 and time.monotonic() < deadline:
+                while context.pending():
+                    context.iteration(False)
+                time.sleep(0.01)
+        finally:
+            monitor.signal_unsubscribe(subscription)
+        self.assertIn("NewIcon", received)
+        self.assertIn("NewTitle", received)
+        self.assertIn("NewToolTip", received)
+
     def test_registers_with_status_notifier_watcher(self) -> None:
         context = GLib.MainContext.default()
         deadline = time.monotonic() + 3
@@ -120,7 +151,8 @@ class TrayTests(unittest.TestCase):
             )
         except GLib.Error:
             self.skipTest("StatusNotifierWatcher unavailable")
-        self.assertIn(self.tray._name, result.unpack()[0])
+        items = result.unpack()[0]
+        self.assertTrue(any(item == self.tray._name or item.startswith(f"{self.tray._name}/") for item in items))
 
     def test_menu_layout_round_trip(self) -> None:
         result = self._call("GetLayout", GLib.Variant("(iias)", (0, 2, [])))
@@ -161,8 +193,12 @@ class TrayTests(unittest.TestCase):
         self.tray.update_details({"left": (86, False), "right": (84, True), "case": (65, False)}, 1, True)
         properties = self._call("GetAll", GLib.Variant("(s)", ("org.kde.StatusNotifierItem",)))[0]
         self.assertEqual(properties["IconName"], "mibuds-anc-symbolic")
-        self.assertTrue(any("tray-icons" in path for path in properties["IconThemePath"]))
+        self.assertIn("tray-icons", properties["IconThemePath"])
         self.assertEqual(properties["XAyatanaLabel"], "86/84/65")
+        tooltip = properties["ToolTip"]
+        self.assertEqual(tooltip[0], "mibuds-anc-symbolic")
+        self.assertEqual(tooltip[2], "REDMI Buds 8 Pro")
+        self.assertIn("Left earbud 86%", tooltip[3])
         layout = self._call("GetLayout", GLib.Variant("(iias)", (0, 2, [])))
         items = {item[0]: item[1] for item in layout[1][2]}
         self.assertEqual(items[30]["toggle-type"], "checkmark")

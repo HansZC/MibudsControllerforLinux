@@ -611,11 +611,11 @@ class ControllerWindow(Adw.ApplicationWindow):
         root.append(noise)
 
         actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        main = Gtk.Button(label=t("Main window"), hexpand=True)
-        main.connect("clicked", lambda _button: self.show_main())
+        self.mini_main = Gtk.Button(label=t("Main window"), hexpand=True)
+        self.mini_main.connect("clicked", lambda _button: self.show_main())
         self.mini_disconnect = Gtk.Button(label=t("Disconnect"))
         self.mini_disconnect.connect("clicked", self._on_connect_clicked)
-        actions.append(main)
+        actions.append(self.mini_main)
         actions.append(self.mini_disconnect)
         root.append(actions)
 
@@ -866,6 +866,7 @@ class ControllerWindow(Adw.ApplicationWindow):
             GLib.idle_add(self._hide_to_tray)
 
     def show_main(self) -> None:
+        self.mini_window.set_visible(False)
         self.set_visible(True)
         self.unminimize()
         self.present()
