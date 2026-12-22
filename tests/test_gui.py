@@ -62,6 +62,73 @@ class GuiTests(unittest.TestCase):
         self.assertTrue(self.window.anc_buttons[1].get_active())
         self.assertTrue(self.window.mini_anc_buttons[1].get_active())
         self.assertEqual(self.window.mini_battery_labels["left"].get_label(), "86%")
+        # Targeted read-back must not drop previously known configs, and
+        # every control must be clickable again once the worker finishes.
+        self.assertEqual(self.window.last_state["configs"]["0x25"]["value"], "00")
+        for button in self.window.anc_buttons.values():
+            self.assertTrue(button.get_sensitive())
+        self.assertTrue(self.window.low_latency_row.get_sensitive())
+        self.assertTrue(self.window.config_switches["0x25"][0].get_sensitive())
+        self.assertTrue(self.window.spatial_row.get_sensitive())
+
+    def test_partial_state_keeps_battery_and_configs(self) -> None:
+        # A refresh where some requests timed out must not blank battery
+        # readings or mark previously supported configs unsupported.
+        self.window._apply_state({
+            "errors": ["GET_CONFIG 0x25: timed out"],
+            "device_info": {"battery": {"left": None, "right": None, "case": None}},
+            "run_info": {"anc_mode": 1},
+            "configs": {},
+        })
+        self.assertEqual(self.window.battery_widgets["left"][0].get_label(), "86%")
+        self.assertEqual(self.window.last_state["configs"]["0x25"]["value"], "00")
+        self.assertTrue(self.window.config_switches["0x25"][0].get_sensitive())
+
+    def test_single_empty_poll_keeps_session_and_battery(self) -> None:
+        # One fully unanswered poll must not declare the session dead:
+        # the earbuds can skip a round while busy even though system
+        # Bluetooth and audio are fine.
+        self.window._poll_done(self.window.client, {"errors": ["GET_DEVICE_INFO: timed out"], "configs": {}})
+        self.assertIsNotNone(self.window.client)
+        self.assertEqual(self.window.battery_widgets["left"][0].get_label(), "86%")
+        for button in self.window.anc_buttons.values():
+            self.assertTrue(button.get_sensitive())
+
+    def test_poll_with_configs_answered_keeps_session(self) -> None:
+        # device_info/run_info missing but configs answered is not a dead
+        # session, and it resets the empty-poll counter.
+        self.window._empty_poll_count = 2
+        self.window._poll_done(self.window.client, {
+            "errors": ["GET_DEVICE_INFO: timed out", "GET_RUN_INFO: timed out"],
+            "configs": {"0x25": {"reported_id": 0x25, "value": "01"}},
+        })
+        self.assertIsNotNone(self.window.client)
+        self.assertEqual(self.window._empty_poll_count, 0)
+        self.assertEqual(self.window.battery_widgets["left"][0].get_label(), "86%")
+
+    def test_three_empty_polls_go_offline(self) -> None:
+        for _ in range(3):
+            self.window._poll_done(self.window.client, {"errors": ["GET_DEVICE_INFO: timed out"], "configs": {}})
+        self.assertIsNone(self.window.client)
+        self.assertEqual(self.window.battery_widgets["left"][0].get_label(), "--")
+        for button in self.window.anc_buttons.values():
+            self.assertFalse(button.get_sensitive())
+
+    def test_write_readback_failure_keeps_session(self) -> None:
+        # A timed-out ANC read-back reflects the requested mode and keeps
+        # the session (and battery readings) instead of going offline.
+        from mibuds_probe.client import ProtocolTimeout
+
+        def fail(timeout=None):
+            raise ProtocolTimeout("timed out")
+
+        self.window.client.read_run_info = fail
+        state = self.window._write_anc(1)
+        self.assertEqual(state["run_info"]["anc_mode"], 1)
+        self.assertIsNotNone(self.window.client)
+        self.window._on_write_failed(ProtocolTimeout("timed out"))
+        self.assertIsNotNone(self.window.client)
+        self.assertEqual(self.window.battery_widgets["left"][0].get_label(), "86%")
 
     def test_low_latency_round_trip(self) -> None:
         self.window.low_latency_row.set_active(True)
@@ -77,6 +144,51 @@ class GuiTests(unittest.TestCase):
         self.assertEqual(self.window.codec_row.get_subtitle(), "AAC")
         self.assertEqual(self.window.profile_row.get_subtitle(), "a2dp-sink")
         self.assertIn("48.0 kHz", self.window.sample_rate_row.get_subtitle())
+
+    def test_worker_failure_restores_control_sensitivity(self) -> None:
+        # A failed background task (e.g. the old in-process Flatpak
+        # install timing out) must not leave earbud controls greyed
+        # out while the session is healthy.
+        def fail() -> None:
+            raise RuntimeError("network unreachable")
+
+        self.window._run_worker("Background task", fail, lambda _result: None)
+        self._wait_idle()
+        self.assertFalse(self.window.busy)
+        for button in self.window.anc_buttons.values():
+            self.assertTrue(button.get_sensitive())
+        self.assertTrue(self.window.low_latency_row.get_sensitive())
+        self.assertTrue(self.window.config_switches["0x25"][0].get_sensitive())
+        self.assertTrue(self.window.spatial_row.get_sensitive())
+        self.assertIsNotNone(self.window.client)
+
+    def test_easyeffects_button_opens_flathub_when_not_installed(self) -> None:
+        self.window._apply_audio_info((None, False))
+        self.assertEqual(self.window.easy_button.get_label(), "Get EasyEffects on Flathub")
+        with (
+            patch("mibuds_probe.gui.easyeffects_installed", return_value=False),
+            patch("mibuds_probe.gui.open_easyeffects_flathub_page", return_value=True) as open_page,
+            patch("mibuds_probe.gui.launch_easyeffects") as launch,
+        ):
+            self.window._on_easyeffects_clicked(None)
+        open_page.assert_called_once_with()
+        launch.assert_not_called()
+        # Opening the browser must not lock the earbud controls.
+        self.assertFalse(self.window.busy)
+        for button in self.window.anc_buttons.values():
+            self.assertTrue(button.get_sensitive())
+
+    def test_easyeffects_button_launches_when_installed(self) -> None:
+        self.window._apply_audio_info((None, True))
+        self.assertEqual(self.window.easy_button.get_label(), "Launch EasyEffects")
+        with (
+            patch("mibuds_probe.gui.easyeffects_installed", return_value=True),
+            patch("mibuds_probe.gui.launch_easyeffects", return_value=True) as launch,
+            patch("mibuds_probe.gui.open_easyeffects_flathub_page") as open_page,
+        ):
+            self.window._on_easyeffects_clicked(None)
+        launch.assert_called_once_with()
+        open_page.assert_not_called()
 
     def test_retry_state_can_be_cancelled(self) -> None:
         from mibuds_probe.bluez import Device

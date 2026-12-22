@@ -164,51 +164,51 @@ class RcspClient:
         self._log_text(f"AUTH confirmed via {source}")
         return source
 
+    def read_device_info(self) -> dict[str, object]:
+        frame = self.request(Opcode.GET_DEVICE_INFO, get_device_info())
+        info: dict[str, object] = {"raw": frame.payload.hex()}
+        for index, data in walk_tlv(frame.payload):
+            if index == 0x01 and len(data) >= 4:
+                info["firmware_1"] = nibble_version(data[0], data[1])
+                info["firmware_2"] = nibble_version(data[2], data[3])
+            elif index == 0x03 and len(data) >= 4:
+                info["vid"] = f"0x{data[0]:02X}{data[1]:02X}"
+                info["pid"] = f"0x{data[2]:02X}{data[3]:02X}"
+            elif index == 0x07 and len(data) >= 3:
+                batteries = {
+                    name: parse_battery(value)
+                    for name, value in zip(("left", "right", "case"), data[:3])
+                }
+                info["battery"] = batteries
+        return info
+
+    def read_run_info(self, timeout: float | None = None) -> dict[str, object]:
+        frame = self.request(Opcode.GET_RUN_INFO, get_run_info(), timeout=timeout)
+        run_info: dict[str, object] = {"raw": frame.payload.hex()}
+        for index, data in walk_tlv(frame.payload):
+            if index == 0x09 and data:
+                run_info["anc_mode"] = data[0]
+        return run_info
+
     def read_state(self) -> dict[str, object]:
         result: dict[str, object] = {"errors": []}
         errors = result["errors"]
         assert isinstance(errors, list)
 
         try:
-            frame = self.request(Opcode.GET_DEVICE_INFO, get_device_info())
-            info: dict[str, object] = {"raw": frame.payload.hex()}
-            for index, data in walk_tlv(frame.payload):
-                if index == 0x01 and len(data) >= 4:
-                    info["firmware_1"] = nibble_version(data[0], data[1])
-                    info["firmware_2"] = nibble_version(data[2], data[3])
-                elif index == 0x03 and len(data) >= 4:
-                    info["vid"] = f"0x{data[0]:02X}{data[1]:02X}"
-                    info["pid"] = f"0x{data[2]:02X}{data[3]:02X}"
-                elif index == 0x07 and len(data) >= 3:
-                    batteries = {
-                        name: parse_battery(value)
-                        for name, value in zip(("left", "right", "case"), data[:3])
-                    }
-                    info["battery"] = batteries
-            result["device_info"] = info
+            result["device_info"] = self.read_device_info()
         except ProtocolError as exc:
             errors.append(f"GET_DEVICE_INFO: {exc}")
 
         try:
-            frame = self.request(Opcode.GET_RUN_INFO, get_run_info())
-            run_info: dict[str, object] = {"raw": frame.payload.hex()}
-            for index, data in walk_tlv(frame.payload):
-                if index == 0x09 and data:
-                    run_info["anc_mode"] = data[0]
-            result["run_info"] = run_info
+            result["run_info"] = self.read_run_info()
         except ProtocolError as exc:
             errors.append(f"GET_RUN_INFO: {exc}")
 
         configs: dict[str, object] = {}
         for config_id in READ_ONLY_CONFIG_IDS:
             try:
-                frame = self.request(Opcode.GET_CONFIG, get_config(int(config_id)))
-                if len(frame.payload) < 3:
-                    raise ProtocolError(t("GET_CONFIG response payload too short"))
-                configs[f"0x{int(config_id):02X}"] = {
-                    "reported_id": frame.payload[2],
-                    "value": frame.payload[3:].hex(),
-                }
+                configs[f"0x{int(config_id):02X}"] = self.read_config(int(config_id))
             except ProtocolError as exc:
                 errors.append(f"GET_CONFIG 0x{int(config_id):02X}: {exc}")
         result["configs"] = configs
@@ -223,8 +223,8 @@ class RcspClient:
     def set_low_latency(self, enabled: bool) -> int:
         return self.set_config(int(ConfigId.LOW_LATENCY), bytes((1 if enabled else 0,)))
 
-    def read_config(self, config_id: int) -> dict[str, object]:
-        frame = self.request(Opcode.GET_CONFIG, get_config(int(config_id)))
+    def read_config(self, config_id: int, timeout: float | None = None) -> dict[str, object]:
+        frame = self.request(Opcode.GET_CONFIG, get_config(int(config_id)), timeout=timeout)
         if len(frame.payload) < 3:
             raise ProtocolError(t("GET_CONFIG response payload too short"))
         return {

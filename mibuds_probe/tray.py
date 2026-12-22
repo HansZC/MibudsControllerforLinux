@@ -11,6 +11,7 @@ gi.require_version("Gio", "2.0")
 from gi.repository import Gio, GLib
 
 from .i18n import t
+from .tray_icon import battery_icon_pixmaps
 
 
 SNI_XML = """
@@ -26,6 +27,7 @@ SNI_XML = """
     <property name=\"Status\" type=\"s\" access=\"read\"/>
     <property name=\"Menu\" type=\"o\" access=\"read\"/>
     <property name=\"IconName\" type=\"s\" access=\"read\"/>
+    <property name=\"IconPixmap\" type=\"a(iiay)\" access=\"read\"/>
     <property name=\"IconThemePath\" type=\"s\" access=\"read\"/>
     <property name=\"AttentionIconName\" type=\"s\" access=\"read\"/>
     <property name=\"OverlayIconName\" type=\"s\" access=\"read\"/>
@@ -90,6 +92,7 @@ class TrayService:
         self._anc: int | None = None
         self._low_latency: bool | None = None
         self._revision = 1
+        self._icon_pixmap_cache: dict[int, list[tuple[int, int, bytes]]] = {}
         icon = self._icon_name()
         self._properties: dict[str, GLib.Variant] = {
             "Category": GLib.Variant("s", "ApplicationStatus"),
@@ -98,6 +101,7 @@ class TrayService:
             "Status": GLib.Variant("s", "Active"),
             "Menu": GLib.Variant("o", "/MenuBar"),
             "IconName": GLib.Variant("s", icon),
+            "IconPixmap": GLib.Variant("a(iiay)", []),
             "IconThemePath": GLib.Variant("s", str(ICON_THEME_DIR)),
             "AttentionIconName": GLib.Variant("s", "dialog-warning-symbolic"),
             "OverlayIconName": GLib.Variant("s", ""),
@@ -162,15 +166,52 @@ class TrayService:
             text = f"{text} · {' / '.join(parts)}"
         return text
 
+    def _battery_icon_level(self) -> int | None:
+        """Level drawn into the tray icon, or None to use the static icon.
+
+        The lower earbud is the limiting factor while listening, so it is
+        the number worth glancing at; the case level only stands in when no
+        earbud has reported (e.g. both buds are in the case).  The full
+        left/right/case breakdown stays in the label, tooltip, and menu.
+        """
+        if not self._connected or not self._show_battery:
+            return None
+        earbuds = [
+            int(self._battery[key][0])
+            for key in ("left", "right")
+            if self._battery.get(key) is not None
+        ]
+        if earbuds:
+            return max(0, min(100, min(earbuds)))
+        case = self._battery.get("case")
+        if case is not None:
+            return max(0, min(100, int(case[0])))
+        return None
+
+    def _icon_pixmaps(self) -> list[tuple[int, int, bytes]]:
+        level = self._battery_icon_level()
+        if level is None:
+            return []
+        pixmaps = self._icon_pixmap_cache.get(level)
+        if pixmaps is None:
+            pixmaps = battery_icon_pixmaps(level)
+            self._icon_pixmap_cache[level] = pixmaps
+        return pixmaps
+
     def _refresh_properties(self) -> None:
         icon = self._icon_name()
-        self._properties["IconName"] = GLib.Variant("s", icon)
+        pixmaps = self._icon_pixmaps()
+        # Hosts prefer IconName over IconPixmap when both are set, so the
+        # name must be empty while the dynamic battery icon is active;
+        # it comes back as the fallback when there is nothing to draw.
+        self._properties["IconName"] = GLib.Variant("s", "" if pixmaps else icon)
+        self._properties["IconPixmap"] = GLib.Variant("a(iiay)", pixmaps)
         self._properties["XAyatanaLabel"] = GLib.Variant("s", self._battery_label())
         self._properties["ToolTip"] = GLib.Variant(
             "(sa(iiay)ss)",
             (icon, [], self._title, self._tooltip_text()),
         )
-        self._emit_properties_changed(("Title", "IconName", "XAyatanaLabel", "ToolTip"))
+        self._emit_properties_changed(("Title", "IconName", "IconPixmap", "XAyatanaLabel", "ToolTip"))
         self._emit_sni_signal("NewTitle")
         self._emit_sni_signal("NewIcon")
         self._emit_sni_signal("NewToolTip")

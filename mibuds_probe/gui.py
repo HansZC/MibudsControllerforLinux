@@ -15,14 +15,15 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
 from .bluez import BlueZ, Device, RfcommTransport, find_rfcomm_channel
 from .audio import (
+    EASYEFFECTS_FLATHUB_URL,
     AudioInfo,
-    easyeffects_command,
     easyeffects_installed,
     get_audio_info,
     launch_easyeffects,
     open_audio_settings,
+    open_easyeffects_flathub_page,
 )
-from .client import RcspClient
+from .client import ProtocolError, RcspClient
 from .http_api import ControlApiServer
 from .i18n import set_language, t
 from .protocol import ConfigId, RcspAncModes
@@ -95,6 +96,12 @@ class DemoSession:
     def read_state(self) -> dict[str, object]:
         return copy.deepcopy(self.state)
 
+    def read_run_info(self, timeout: float | None = None) -> dict[str, object]:
+        return copy.deepcopy(self.state["run_info"])
+
+    def read_config(self, config_id: int, timeout: float | None = None) -> dict[str, object]:
+        return copy.deepcopy(self.state["configs"][f"0x{config_id:02X}"])
+
     def set_anc_mode(self, mode: int) -> int:
         self.state["run_info"]["anc_mode"] = mode
         return 0
@@ -137,11 +144,14 @@ class ControllerWindow(Adw.ApplicationWindow):
         self.devices: list[Device] = []
         self.last_state: dict[str, object] = {}
         self.busy = False
+        self._session_lost = False
+        self._empty_poll_count = 0
         self.syncing = False
         self.low_latency = False
         self._log_lines = 0
         self._poll_timer_id = 0
         self._polling = False
+        self._audio_refreshing = False
         self._io_lock = threading.Lock()
         self._low_notified: set[str] = set()
         self.config_switches: dict[str, tuple[Adw.SwitchRow, int]] = {}
@@ -506,7 +516,7 @@ class ControllerWindow(Adw.ApplicationWindow):
 
         self.tray_battery_row = Adw.SwitchRow(
             title=t("Show battery in tray"),
-            subtitle=t("Show reported battery levels next to the tray icon (supported by AppIndicator-based panels)."),
+            subtitle=t("Draw the lowest earbud battery level into the tray icon; panels with label support also show left/right/case next to it."),
         )
         self.tray_battery_row.set_active(self.settings.show_battery_in_tray)
         self.tray_battery_row.connect("notify::active", self._on_tray_battery_changed)
@@ -704,7 +714,10 @@ class ControllerWindow(Adw.ApplicationWindow):
         stack_page.set_icon_name("document-open-symbolic")
 
     def refresh_audio_info(self) -> None:
-        if self.busy:
+        # Audio/EasyEffects probing does not touch the earbuds, so it
+        # must not take the busy lock that greys out every earbud
+        # control; run it as a background worker instead.
+        if self._audio_refreshing:
             return
         if self.demo:
             self._apply_audio_info((None, True))
@@ -713,13 +726,17 @@ class ControllerWindow(Adw.ApplicationWindow):
         if device is None:
             self._show_banner(t("Please select an earbud first, then read audio information."))
             return
+        self._audio_refreshing = True
         self._run_worker(
             t("Reading PipeWire audio information"),
             lambda: (get_audio_info(device.address), easyeffects_installed()),
             self._apply_audio_info,
+            lambda _error: setattr(self, "_audio_refreshing", False),
+            lock_controls=False,
         )
 
     def _apply_audio_info(self, result: tuple[object, bool]) -> None:
+        self._audio_refreshing = False
         info, easy_installed = result
         if info is None:
             self.codec_row.set_subtitle(t("No Bluetooth audio output detected"))
@@ -732,8 +749,14 @@ class ControllerWindow(Adw.ApplicationWindow):
             rate = f"{info.sample_rate / 1000:.1f} kHz" if info.sample_rate else "--"
             self.sample_rate_row.set_subtitle(t("{rate} / {channels} channels", rate=rate, channels=info.channels or "--"))
             self.audio_format_row.set_subtitle(str(info.format))
-        self.easy_status_row.set_subtitle(t("Installed") if easy_installed else t("Not installed (can be installed per-user via Flatpak)"))
-        self.easy_button.set_label(t("Launch EasyEffects") if easy_installed else t("Install EasyEffects"))
+        self.easy_status_row.set_subtitle(
+            t("Installed") if easy_installed
+            else t("Not installed (get it from Flathub, then refresh)")
+        )
+        self.easy_button.set_label(
+            t("Launch EasyEffects") if easy_installed
+            else t("Get EasyEffects on Flathub")
+        )
 
     def _open_audio_settings(self) -> None:
         if not open_audio_settings():
@@ -744,41 +767,13 @@ class ControllerWindow(Adw.ApplicationWindow):
             if not launch_easyeffects():
                 self._show_banner(t("Failed to launch EasyEffects; check the Flatpak or package installation."))
             return
-        if easyeffects_command() is None:
-            self._show_banner(t("EasyEffects or Flatpak was not found. Install Flatpak first."))
-            return
-        dialog = Adw.MessageDialog(
-            parent=self,
-            heading=t("Install EasyEffects?"),
-            body=t("EasyEffects will be installed from Flathub through Flatpak. This only affects the current user and does not require sudo."),
-        )
-        dialog.add_response("cancel", t("Cancel"))
-        dialog.add_response("install", t("Install"))
-        dialog.set_default_response("cancel")
-        dialog.set_close_response("cancel")
-        dialog.connect("response", self._on_easyeffects_install_response)
-        dialog.present()
-
-    def _on_easyeffects_install_response(self, dialog: Adw.MessageDialog, response: str) -> None:
-        dialog.destroy()
-        if response != "install":
-            return
-        self._run_worker(
-            t("Installing EasyEffects via Flatpak"),
-            self._install_easyeffects,
-            lambda _result: self.refresh_audio_info(),
-        )
-
-    def _install_easyeffects(self) -> str:
-        import subprocess
-        subprocess.run(
-            ["flatpak", "install", "-y", "flathub", "com.github.wwmm.easyeffects"],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=300,
-        )
-        return t("EasyEffects installed")
+        # Not installed: hand installation over to the user in their
+        # browser instead of running a long Flatpak install in-process.
+        if not open_easyeffects_flathub_page():
+            self._show_banner(t(
+                "Could not open a browser automatically; install EasyEffects from {url}",
+                url=EASYEFFECTS_FLATHUB_URL,
+            ))
 
     def _on_setting_changed(self, row: Adw.SwitchRow, _param, key: str) -> None:
         self.settings.data[key] = row.get_active()
@@ -1061,6 +1056,8 @@ class ControllerWindow(Adw.ApplicationWindow):
         return device, channel, client, state
 
     def _after_connect(self, result: tuple[Device, int, RcspClient, dict[str, object]]) -> None:
+        self._session_lost = False
+        self._empty_poll_count = 0
         self._cancel_retry()
         self.device, self.channel, self.client, self.last_state = result
         self.settings.set_last_device_address(self.device.address)
@@ -1076,10 +1073,12 @@ class ControllerWindow(Adw.ApplicationWindow):
         if self.closing:
             return False
         self._append_log(f"SESSION interrupted: {reason}")
+        self._session_lost = True
         if self.client is not None:
             self.client.close()
         self.client = None
         self.channel = None
+        self.last_state = {}
         self._apply_state({})
         self._set_connected(False)
         self.device_dropdown.set_sensitive(True)
@@ -1142,6 +1141,36 @@ class ControllerWindow(Adw.ApplicationWindow):
         self._apply_state({})
         self._append_log("SESSION closed; system Bluetooth audio was not disconnected")
 
+    def _merged_state(
+        self,
+        run_info: dict[str, object] | None = None,
+        configs: dict[str, object] | None = None,
+    ) -> dict[str, object]:
+        """Copy of last_state with a targeted read-back merged in.
+
+        Write operations refresh only what they changed instead of running a
+        full read_state() (10 sequential requests, each with its own timeout)
+        while every control sits disabled behind the busy flag.
+        """
+        state = copy.deepcopy(self.last_state) if isinstance(self.last_state, dict) else {}
+        if run_info is not None:
+            state["run_info"] = run_info
+        if configs:
+            merged = dict(state.get("configs", {})) if isinstance(state.get("configs"), dict) else {}
+            merged.update(configs)
+            state["configs"] = merged
+        return state
+
+    def _on_write_failed(self, error: BaseException) -> None:
+        # Never judge the session dead from a failed write: set commands are
+        # fire-and-forget and read-backs can time out or return short
+        # payloads on a perfectly healthy link (e.g. while the earbuds
+        # reconfigure audio after an ANC switch). Restore the last known
+        # state and let the transport's own disconnect notification, or
+        # several consecutive fully unanswered polls, decide the session
+        # is really gone.
+        self._apply_state(self.last_state)
+
     def _on_anc_clicked(self, mode: int) -> None:
         if self.syncing or self.busy or self.client is None:
             self._restore_anc_button()
@@ -1150,14 +1179,22 @@ class ControllerWindow(Adw.ApplicationWindow):
             t("Setting noise cancelling mode"),
             lambda: self._write_anc(mode),
             self._apply_state,
-            lambda _error: self._apply_state(self.last_state),
+            self._on_write_failed,
         )
 
     def _write_anc(self, mode: int) -> dict[str, object]:
         assert self.client is not None
         self.client.set_anc_mode(mode)
         time.sleep(0.3)
-        return self.client.read_state()
+        try:
+            # Bounded read-back so a slow answer does not keep every control
+            # grey, but a failed read-back is not a lost session: reflect
+            # the requested mode and let the next poll reconcile.
+            run_info = self.client.read_run_info(timeout=2.5)
+        except ProtocolError:
+            previous = self.last_state.get("run_info", {}) if isinstance(self.last_state, dict) else {}
+            run_info = {**(previous if isinstance(previous, dict) else {}), "anc_mode": mode}
+        return self._merged_state(run_info=run_info)
 
     def _on_low_latency_changed(self, _row, _param) -> None:
         if self.syncing or self.busy or self.client is None:
@@ -1167,14 +1204,11 @@ class ControllerWindow(Adw.ApplicationWindow):
             t("Setting low latency"),
             lambda: self._write_low_latency(enabled),
             self._apply_state,
-            lambda _error: self._apply_state(self.last_state),
+            self._on_write_failed,
         )
 
     def _write_low_latency(self, enabled: bool) -> dict[str, object]:
-        assert self.client is not None
-        self.client.set_low_latency(enabled)
-        time.sleep(0.3)
-        return self.client.read_state()
+        return self._write_config(int(ConfigId.LOW_LATENCY), bytes((1 if enabled else 0,)))
 
     def _on_config_switch_changed(self, row: Adw.SwitchRow, _param, key: str, config_id: int) -> None:
         if self.syncing or self.busy or self.client is None:
@@ -1187,7 +1221,7 @@ class ControllerWindow(Adw.ApplicationWindow):
             t("Updating {name}", name=title),
             lambda: self._write_config_switch(config_id, enabled),
             self._apply_state,
-            lambda _error: self._apply_state(self.last_state),
+            self._on_write_failed,
         )
 
     def _restore_config_switch(self, key: str) -> None:
@@ -1209,7 +1243,14 @@ class ControllerWindow(Adw.ApplicationWindow):
         assert self.client is not None
         self.client.set_config(config_id, value)
         time.sleep(delay)
-        return self.client.read_state()
+        key = f"0x{config_id:02X}"
+        try:
+            entry = self.client.read_config(config_id, timeout=2.5)
+        except ProtocolError:
+            # Unsupported/slow config read-back: keep the requested value,
+            # keep the session; the next poll reconciles.
+            entry = {"reported_id": config_id, "value": value.hex()}
+        return self._merged_state(configs={key: entry})
 
     def _open_spatial_dialog(self, _row=None) -> None:
         if self.spatial_dialog is None:
@@ -1389,7 +1430,14 @@ class ControllerWindow(Adw.ApplicationWindow):
             )
         self.client.set_config(int(ConfigId.SPATIAL_AUDIO_SWITCH), bytes((value,)))
         time.sleep(0.4)
-        return self.client.read_state()
+        # The UI derives spatial state from the bitmap config (0x1E), which
+        # mirrors the switch value; read back just that one config.
+        bitmap_id = int(ConfigId.SPATIAL_AUDIO_BITMAP)
+        try:
+            entry = self.client.read_config(bitmap_id, timeout=2.5)
+        except ProtocolError:
+            entry = {"reported_id": bitmap_id, "value": bytes((value,)).hex()}
+        return self._merged_state(configs={f"0x{bitmap_id:02X}": entry})
 
     def _on_spatial_switch_changed(self, row: Adw.SwitchRow, _param) -> None:
         if self.syncing or self.busy or self.client is None:
@@ -1401,7 +1449,7 @@ class ControllerWindow(Adw.ApplicationWindow):
             t("Updating {name}", name=t("Spatial audio")),
             lambda: self._write_spatial_bitmap(enabled=enabled),
             self._apply_state,
-            lambda _error: self._apply_state(self.last_state),
+            self._on_write_failed,
         )
 
     def _on_spatial_head_changed(self, row: Adw.SwitchRow, _param) -> None:
@@ -1414,7 +1462,7 @@ class ControllerWindow(Adw.ApplicationWindow):
             t("Updating {name}", name=t("Head tracking")),
             lambda: self._write_spatial_bitmap(head=head),
             self._apply_state,
-            lambda _error: self._apply_state(self.last_state),
+            self._on_write_failed,
         )
 
     def _on_spatial_surround_changed(self, row: Adw.SwitchRow, _param) -> None:
@@ -1427,7 +1475,7 @@ class ControllerWindow(Adw.ApplicationWindow):
             t("Updating {name}", name=t("Virtual surround")),
             lambda: self._write_spatial_bitmap(surround=surround),
             self._apply_state,
-            lambda _error: self._apply_state(self.last_state),
+            self._on_write_failed,
         )
 
     def _on_spatial_audio_mode_changed(self, row: Adw.ComboRow, _param) -> None:
@@ -1443,7 +1491,7 @@ class ControllerWindow(Adw.ApplicationWindow):
             t("Updating {name}", name=t("Audio mode")),
             lambda: self._write_config(int(ConfigId.DOLBY_AUDIO_SPATIAL_MODE), bytes((mode,)), 0.4),
             self._apply_state,
-            lambda _error: self._apply_state(self.last_state),
+            self._on_write_failed,
         )
 
     def _on_spatial_scene_changed(self, row: Adw.ComboRow, _param) -> None:
@@ -1460,7 +1508,7 @@ class ControllerWindow(Adw.ApplicationWindow):
             t("Updating {name}", name=t("Scene rendering")),
             lambda: self._write_config(int(ConfigId.SCENE_RENDERING), payload, 0.4),
             self._apply_state,
-            lambda _error: self._apply_state(self.last_state),
+            self._on_write_failed,
         )
 
     @staticmethod
@@ -1470,7 +1518,38 @@ class ControllerWindow(Adw.ApplicationWindow):
                 return t(subtitle_key)
         return ""
 
+    @staticmethod
+    def _merge_partial_state(
+        previous: dict[str, object], state: dict[str, object]
+    ) -> dict[str, object]:
+        """Keep last known readings when a refresh only returns part of the
+        state (timed-out requests are omitted by read_state), instead of
+        blanking battery levels and marking configs unsupported."""
+        merged = copy.deepcopy(previous)
+        for key, value in state.items():
+            if key == "configs" and isinstance(value, dict):
+                configs = dict(merged.get("configs", {})) if isinstance(merged.get("configs"), dict) else {}
+                configs.update(value)
+                merged["configs"] = configs
+            elif key == "device_info" and isinstance(value, dict):
+                info = dict(merged.get("device_info", {})) if isinstance(merged.get("device_info"), dict) else {}
+                batteries = dict(info.get("battery", {})) if isinstance(info.get("battery"), dict) else {}
+                new_batteries = value.get("battery")
+                if isinstance(new_batteries, dict):
+                    for slot, reading in new_batteries.items():
+                        if reading is not None:
+                            batteries[slot] = reading
+                info.update({k: v for k, v in value.items() if k != "battery" and v})
+                if batteries:
+                    info["battery"] = batteries
+                merged["device_info"] = info
+            elif value:
+                merged[key] = value
+        return merged
+
     def _apply_state(self, state: dict[str, object]) -> None:
+        if state and self.last_state and state is not self.last_state:
+            state = self._merge_partial_state(self.last_state, state)
         self.last_state = state
         self.syncing = True
         battery_summary: dict[str, tuple[int, bool] | None] = {}
@@ -1652,7 +1731,28 @@ class ControllerWindow(Adw.ApplicationWindow):
         self._polling = False
         if state is None or self.closing or self.client is not client or self.busy:
             return False
-        self._apply_state(state)
+        answered = (
+            "device_info" in state
+            or "run_info" in state
+            or bool(state.get("configs"))
+        )
+        if answered:
+            self._empty_poll_count = 0
+            self._apply_state(state)
+            return False
+        # Nothing at all answered this poll. That alone is not proof of a
+        # dead session: the earbuds can skip a round while busy (ANC
+        # switch, playback) even though system Bluetooth and audio are
+        # fine. Keep the last known readings and only go offline after
+        # several consecutive fully unanswered polls; a real transport
+        # loss is reported separately by the reader thread.
+        self._empty_poll_count += 1
+        self._append_log(
+            f"POLL no response ({self._empty_poll_count}/3); keeping last known state"
+        )
+        if self._empty_poll_count >= 3:
+            self._empty_poll_count = 0
+            self._on_session_disconnected(t("Earbuds stopped responding"))
         return False
 
     # ControlProvider interface (used by the local HTTP API)
@@ -1763,7 +1863,7 @@ class ControllerWindow(Adw.ApplicationWindow):
                     t("Updating {name}", name=t("Spatial audio")),
                     lambda: self._write_spatial_bitmap(enabled=enabled),
                     self._apply_state,
-                    lambda _error: self._apply_state(self.last_state),
+                    self._on_write_failed,
                 )
             elif key == "0x2F" and value_hex in ("00", "01"):
                 desired = value_hex == "01"
@@ -1783,15 +1883,30 @@ class ControllerWindow(Adw.ApplicationWindow):
                     t("Updating {name}", name=key),
                     lambda: self._write_config_value(config_id, value_hex),
                     self._apply_state,
-                    lambda _error: self._apply_state(self.last_state),
+                    self._on_write_failed,
                 )
         return False
 
     def _write_config_value(self, config_id: int, value_hex: str) -> dict[str, object]:
-        assert self.client is not None
-        self.client.set_config(config_id, bytes.fromhex(value_hex))
-        time.sleep(0.3)
-        return self.client.read_state()
+        return self._write_config(config_id, bytes.fromhex(value_hex))
+
+    def _restore_control_sensitivity(self) -> None:
+        """Re-derive every control's sensitivity from the live state.
+
+        Called whenever a worker finishes, succeeds or fails, so a
+        failed background task can never leave earbud controls greyed
+        out while the session is actually healthy.
+        """
+        if self.busy:
+            return
+        self.refresh_button.set_sensitive(not self.demo)
+        self.connect_button.set_sensitive(not self.demo)
+        self.device_dropdown.set_sensitive(not self.demo and self.client is None)
+        self._set_connected(self.client is not None)
+        if self.client is not None and self.last_state:
+            # _apply_state also re-derives config/spatial sensitivity,
+            # which _set_connected alone does not fully cover.
+            self._apply_state(self.last_state)
 
     def _run_worker(
         self,
@@ -1799,25 +1914,33 @@ class ControllerWindow(Adw.ApplicationWindow):
         work: Callable[[], object],
         on_success: Callable[[object], None],
         on_failure: Callable[[BaseException], None] | None = None,
+        lock_controls: bool = True,
     ) -> None:
-        if self.busy:
-            return
-        self.busy = True
-        self.refresh_button.set_sensitive(False)
-        self.connect_button.set_sensitive(False)
-        self.device_dropdown.set_sensitive(False)
-        self._set_connected(self.client is not None)
+        if lock_controls:
+            if self.busy:
+                return
+            self.busy = True
+            self.refresh_button.set_sensitive(False)
+            self.connect_button.set_sensitive(False)
+            self.device_dropdown.set_sensitive(False)
+            self._set_connected(self.client is not None)
         self._append_log(description)
 
         def target() -> None:
             result = None
             error: BaseException | None = None
             try:
-                with self._io_lock:
+                if lock_controls:
+                    with self._io_lock:
+                        result = work()
+                else:
                     result = work()
             except BaseException as exc:
                 error = exc
-            GLib.idle_add(self._worker_done, description, result, error, on_success, on_failure)
+            GLib.idle_add(
+                self._worker_done, description, result, error,
+                on_success, on_failure, lock_controls,
+            )
 
         threading.Thread(target=target, name="mibuds-gui-worker", daemon=True).start()
 
@@ -1828,24 +1951,42 @@ class ControllerWindow(Adw.ApplicationWindow):
         error: BaseException | None,
         on_success: Callable[[object], None],
         on_failure: Callable[[BaseException], None] | None,
+        lock_controls: bool = True,
     ) -> bool:
-        self.busy = False
-        self.refresh_button.set_sensitive(not self.demo)
-        self.connect_button.set_sensitive(not self.demo)
-        self.device_dropdown.set_sensitive(not self.demo and self.client is None)
-        self._set_connected(self.client is not None)
-        if error is not None:
-            message = str(error) or error.__class__.__name__
-            self._show_banner(t("{description} failed: {message}", description=description, message=message))
-            self._append_log(f"ERROR {description}: {message}")
-            if on_failure is not None:
-                on_failure(error)
-        else:
-            try:
-                on_success(result)
-            except Exception as exc:
-                self._show_banner(t("Failed to update the interface: {exc}", exc=exc))
-        return False
+        if lock_controls:
+            self.busy = False
+            self._restore_control_sensitivity()
+        try:
+            if self._session_lost and self.client is None:
+                # The session died while this worker was running; its
+                # result is stale. _schedule_reconnect() was skipped
+                # earlier because the worker was busy, so start it now
+                # that busy is released.
+                self._session_lost = False
+                if error is not None:
+                    self._append_log(f"ERROR {description}: {error}")
+                self._schedule_reconnect(t("Earbuds stopped responding"))
+                return False
+            self._session_lost = False
+            if error is not None:
+                message = str(error) or error.__class__.__name__
+                self._show_banner(t("{description} failed: {message}", description=description, message=message))
+                self._append_log(f"ERROR {description}: {message}")
+                if on_failure is not None:
+                    on_failure(error)
+            else:
+                try:
+                    on_success(result)
+                except Exception as exc:
+                    self._show_banner(t("Failed to update the interface: {exc}", exc=exc))
+            return False
+        finally:
+            # Whatever the callbacks did (including raising, or
+            # applying a partial state), sensitivity must end up
+            # matching the live connection state -- unless a callback
+            # already started the next locking worker.
+            if lock_controls:
+                self._restore_control_sensitivity()
 
     def _show_banner(self, message: str) -> None:
         self.banner.set_title(message)

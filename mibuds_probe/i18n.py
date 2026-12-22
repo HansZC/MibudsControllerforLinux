@@ -94,16 +94,13 @@ ZH_CN = {
         "EQ 由 EasyEffects 处理，作用于 Linux 系统音频，不会写入耳机。",
     "Detecting": "正在检测",
     "Launch EasyEffects": "启动 EasyEffects",
-    "Install EasyEffects": "安装 EasyEffects",
+    "Get EasyEffects on Flathub": "在 Flathub 安装 EasyEffects",
+    "Not installed (get it from Flathub, then refresh)": "未安装（请从 Flathub 安装后刷新）",
+    "Could not open a browser automatically; install EasyEffects from {url}":
+        "无法自动打开浏览器，请从 {url} 安装 EasyEffects",
     "Installed": "已安装",
-    "Not installed (can be installed per-user via Flatpak)": "未安装（可通过 Flatpak 用户级安装）",
-    "Install EasyEffects?": "安装 EasyEffects？",
-    "EasyEffects will be installed from Flathub through Flatpak. This only affects the current user and does not require sudo.":
-        "将通过 Flatpak 从 Flathub 安装 EasyEffects。安装仅影响当前用户，不需要 sudo。",
     "Cancel": "取消",
     "Install": "安装",
-    "EasyEffects installed": "EasyEffects 安装完成",
-    "Installing EasyEffects via Flatpak": "正在通过 Flatpak 安装 EasyEffects",
     "Reading PipeWire audio information": "正在读取 PipeWire 音频信息",
     "Please select an earbud first, then read audio information.": "请先选择耳机，再读取音频信息。",
     "No Bluetooth audio output detected": "未检测到蓝牙音频输出",
@@ -111,8 +108,6 @@ ZH_CN = {
         "无法自动打开系统声音设置，请手动打开桌面环境的音频设置。",
     "Failed to launch EasyEffects; check the Flatpak or package installation.":
         "EasyEffects 启动失败，请检查 Flatpak 或应用安装状态。",
-    "EasyEffects or Flatpak was not found. Install Flatpak first.":
-        "未找到 EasyEffects 或 Flatpak，请先安装 Flatpak。",
     "Connection and window": "连接与窗口",
     "Auto reconnect": "自动重连",
     "Retry with exponential backoff after a dropped session until it succeeds or is stopped manually.":
@@ -137,8 +132,8 @@ ZH_CN = {
         "耳机或充电盒电量低于阈值时发送系统通知。",
     "Low battery threshold (%)": "低电量阈值（%）",
     "Show battery in tray": "托盘显示电量数字",
-    "Show reported battery levels next to the tray icon (supported by AppIndicator-based panels).":
-        "在托盘图标旁显示电量数字（AppIndicator 类面板支持）。",
+    "Draw the lowest earbud battery level into the tray icon; panels with label support also show left/right/case next to it.":
+        "把较低一侧耳机的电量画进托盘图标；支持标签的面板还会在图标旁显示左/右/盒电量。",
     "Local HTTP API": "本地 HTTP API",
     "Expose a JSON API on 127.0.0.1 for scripting and remote control.":
         "在 127.0.0.1 提供 JSON 接口，用于脚本与远程控制。",
@@ -205,6 +200,7 @@ ZH_CN = {
     "SAFER+ response shorter than 16 bytes": "SAFER+ 响应不足 16 字节",
     "Connection closed": "连接已关闭",
     "Bluetooth connection lost": "蓝牙连接已断开",
+    "Earbuds stopped responding": "耳机无响应",
     "RFCOMM read failed: {error}": "RFCOMM 读取失败：{error}",
     "earbud-initiated message": "耳机主动消息",
     "response": "响应",

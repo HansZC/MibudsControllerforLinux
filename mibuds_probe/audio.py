@@ -6,6 +6,9 @@ import os
 import shutil
 import subprocess
 
+EASYEFFECTS_APP_ID = "com.github.wwmm.easyeffects"
+EASYEFFECTS_FLATHUB_URL = "https://flathub.org/en/apps/com.github.wwmm.easyeffects"
+
 
 @dataclass(frozen=True)
 class AudioInfo:
@@ -73,7 +76,7 @@ def easyeffects_command() -> list[str] | None:
     if executable:
         return [executable]
     if shutil.which("flatpak"):
-        return ["flatpak", "run", "com.github.wwmm.easyeffects"]
+        return ["flatpak", "run", EASYEFFECTS_APP_ID]
     return None
 
 
@@ -82,15 +85,39 @@ def easyeffects_installed() -> bool:
         return True
     if not shutil.which("flatpak"):
         return False
-    try:
-        output = subprocess.check_output(
-            ["flatpak", "list", "--app", "--columns=application"],
-            text=True,
-            timeout=5,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return "com.github.wwmm.easyeffects" in output
+    # Check both installations explicitly: the app may have been installed
+    # per-user or system-wide.
+    for scope in ("--user", "--system"):
+        try:
+            output = subprocess.check_output(
+                ["flatpak", "list", scope, "--app", "--columns=application"],
+                text=True,
+                timeout=5,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if EASYEFFECTS_APP_ID in output.split():
+            return True
+    return False
+
+
+def open_easyeffects_flathub_page() -> bool:
+    """Open the EasyEffects Flathub page in the default browser.
+
+    Installation is deliberately left to the user: running a long
+    Flatpak install from inside the app held the GUI worker (and with
+    it every earbud control) hostage for minutes, and network failures
+    there are the user's to resolve anyway.
+    """
+    for command in (["xdg-open", EASYEFFECTS_FLATHUB_URL], ["gio", "open", EASYEFFECTS_FLATHUB_URL]):
+        if not shutil.which(command[0]):
+            continue
+        try:
+            subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            return True
+        except OSError:
+            continue
+    return False
 
 
 def launch_easyeffects() -> bool:

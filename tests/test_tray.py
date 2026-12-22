@@ -67,6 +67,7 @@ class TrayTests(unittest.TestCase):
         result = self._call("GetAll", GLib.Variant("(s)", ("org.kde.StatusNotifierItem",)))
         self.assertEqual(result[0]["Status"], "Active")
         self.assertEqual(result[0]["IconName"], "mibuds-offline-symbolic")
+        self.assertEqual(result[0]["IconPixmap"], [])
 
     def test_update_emits_standard_properties_changed(self) -> None:
         monitor = Gio.bus_get_sync(Gio.BusType.SESSION, None)
@@ -192,7 +193,12 @@ class TrayTests(unittest.TestCase):
         self.tray.update("REDMI Buds 8 Pro", "RCSP connected", True)
         self.tray.update_details({"left": (86, False), "right": (84, True), "case": (65, False)}, 1, True)
         properties = self._call("GetAll", GLib.Variant("(s)", ("org.kde.StatusNotifierItem",)))[0]
-        self.assertEqual(properties["IconName"], "mibuds-anc-symbolic")
+        # Dynamic battery icon active: IconName must be empty so hosts that
+        # prefer themed names still render the pixmap (e.g. Plasma).
+        self.assertEqual(properties["IconName"], "")
+        self.assertEqual([size for size, _h, _d in properties["IconPixmap"]], [22, 24, 32, 48])
+        for width, height, data in properties["IconPixmap"]:
+            self.assertEqual(len(data), width * height * 4)
         self.assertIn("tray-icons", properties["IconThemePath"])
         self.assertEqual(properties["XAyatanaLabel"], "86/84/65")
         tooltip = properties["ToolTip"]
@@ -205,7 +211,9 @@ class TrayTests(unittest.TestCase):
         self.assertEqual(items[30]["toggle-state"], 1)
         self.tray.update_details({"left": (86, False), "right": (84, True), "case": (65, False)}, 2, False)
         properties = self._call("GetAll", GLib.Variant("(s)", ("org.kde.StatusNotifierItem",)))[0]
-        self.assertEqual(properties["IconName"], "mibuds-transparency-symbolic")
+        self.assertEqual(properties["IconName"], "")
+        self.assertTrue(properties["IconPixmap"])
+        self.assertEqual(properties["ToolTip"][0], "mibuds-transparency-symbolic")
         layout = self._call("GetLayout", GLib.Variant("(iias)", (0, 2, [])))
         items = {item[0]: item[1] for item in layout[1][2]}
         self.assertEqual(items[30]["toggle-state"], 0)
@@ -213,9 +221,15 @@ class TrayTests(unittest.TestCase):
     def test_battery_label_can_be_disabled(self) -> None:
         self.tray.update("REDMI Buds 8 Pro", "RCSP connected", True)
         self.tray.update_details({"left": (86, False), "right": (84, True), "case": None}, None, None)
-        self.assertEqual(self._call("GetAll", GLib.Variant("(s)", ("org.kde.StatusNotifierItem",)))[0]["XAyatanaLabel"], "86/84")
+        properties = self._call("GetAll", GLib.Variant("(s)", ("org.kde.StatusNotifierItem",)))[0]
+        self.assertEqual(properties["XAyatanaLabel"], "86/84")
+        self.assertTrue(properties["IconPixmap"])
         self.tray.set_show_battery(False)
-        self.assertEqual(self._call("GetAll", GLib.Variant("(s)", ("org.kde.StatusNotifierItem",)))[0]["XAyatanaLabel"], "")
+        properties = self._call("GetAll", GLib.Variant("(s)", ("org.kde.StatusNotifierItem",)))[0]
+        self.assertEqual(properties["XAyatanaLabel"], "")
+        # Fallback: no pixmap, static themed icon name returns.
+        self.assertEqual(properties["IconPixmap"], [])
+        self.assertEqual(properties["IconName"], "mibuds-off-symbolic")
 
     def test_low_latency_menu_event(self) -> None:
         self.tray.update("REDMI Buds 8 Pro", "RCSP connected", True)

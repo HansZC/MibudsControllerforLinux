@@ -186,6 +186,24 @@ class ClientTests(unittest.TestCase):
             {"reported_id": int(ConfigId.ADAPTIVE_ANC), "value": "01"},
         )
 
+    def test_read_run_info_only_requests_run_info(self) -> None:
+        # Write operations refresh just the ANC mode after switching; that
+        # path must not fan out into a full read_state() while the GUI
+        # controls are disabled behind the busy flag.
+        transport = FakeTransport()
+        client = RcspClient(transport, timeout=0.5)
+        client.start()
+        try:
+            transport.receive(Frame(MessageType.RESPONSE, Opcode.GET_RUN_INFO, 3, b"\x02\x09\x01"))
+            run_info = client.read_run_info()
+            self.assertEqual(run_info["anc_mode"], 1)
+            sent = transport.wait_for_frame()
+            self.assertEqual(sent.opcode, Opcode.GET_RUN_INFO)
+            with self.assertRaises(AssertionError):
+                transport.wait_for_frame(timeout=0.1)
+        finally:
+            client.close()
+
     def test_unexpected_disconnect_notifies(self) -> None:
         transport = FakeTransport()
         disconnected = threading.Event()
