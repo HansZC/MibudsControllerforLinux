@@ -18,6 +18,7 @@ from .protocol import (
     SaferPlus,
     auth_challenge,
     auth_challenge_response,
+    encode_anc_level,
     encode_set_anc_mode,
     encode_set_config,
     get_config,
@@ -219,6 +220,9 @@ class RcspClient:
 
     def set_config(self, config_id: int, value: bytes) -> int:
         return self.send_no_wait(Opcode.SET_CONFIG, encode_set_config(config_id, value))
+
+    def set_anc_level(self, mode: int, strength: int) -> int:
+        return self.set_config(int(ConfigId.ANC_LEVEL), encode_anc_level(mode, strength))
 
     def set_low_latency(self, enabled: bool) -> int:
         return self.set_config(int(ConfigId.LOW_LATENCY), bytes((1 if enabled else 0,)))

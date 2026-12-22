@@ -4,9 +4,19 @@
 
 MiBudsController Linux 是一个使用 Python、GTK 4 和 libadwaita 开发的 Linux 桌面应用。项目参考了 [FallenLeeee/MiBudsController](https://github.com/FallenLeeee/MiBudsController) 的 Windows 实现，并参考 [OpenFreebuds](https://github.com/melianmiko/OpenFreebuds) 的桌面托盘控制理念：动态托盘图标、电量显示、降噪快捷设置、后台刷新、低电量通知和本地 HTTP 控制接口。
 
-当前版本：**0.3.2**
+当前版本：**0.3.3**
 
 English: [README.md](README.md)
+
+## 0.3.3 更新亮点
+
+- **托盘图标显示电量**：将较低一侧耳机的电量百分比（没有耳机上报时使用充电盒电量）通过 `IconPixmap` 直接绘制到托盘图标中，在忽略 `XAyatanaLabel` 的 KDE Plasma 上也能看到电量；支持标签的面板仍显示左 / 右 / 盒电量标签。关闭电量显示开关、没有读数或未连接时回退静态模式图标。
+- **手动降噪强度**：Redmi Buds 8 Pro 新增 20 档降噪强度滑杆（线值 0–19，界面显示 1–20，由轻到深，配置 `0x0B`）；档位编码、范围和写入回读已在固件 1.3.8.3 上验证。滑杆仅在“降噪”模式下显示，自适应降噪开启时禁用；手动调节前会先关闭自适应降噪。
+- **蓝牙音频与编解码器检测**：音频探测现支持 BlueZ 地址大小写不敏感匹配、相容更多蓝牙音频 Sink 节点布局，在 `pw-dump` 未找到 Sink 时回退到 `pactl`，并优先读取当前协商的 PCM 采样规格而非格式能力列表。仍未检测到时，音频页面会显示可见的诊断结果，而不再只显示“未检测到蓝牙音频输出”。
+- **控制切换更快**：切换降噪或其他配置后只定向回读变更项，不再执行完整状态读取，控件约 1 秒内即可恢复响应；部分回读会保留之前的电量和配置读数。
+- **更稳健的连接判定**：单次写入/回读失败或单次空轮询不再判定会话丢失，仅在连续 3 次完全无应答后才进入离线；后台任务失败也会恢复控件可用状态。
+- **EasyEffects**：未安装 EasyEffects 时按钮会在默认浏览器打开其 Flathub 页面；已安装时直接启动 EasyEffects。
+- 包含 0.3.2 的全部功能：KDE Plasma 托盘刷新修复与迷你面板改进。
 
 ## 0.3.2 更新亮点
 
@@ -30,20 +40,21 @@ English: [README.md](README.md)
 - 左右耳机与充电盒电量显示
 - 固件版本、VID/PID 和连接通道显示
 - 降噪模式切换：关闭、降噪、通透
+- Redmi Buds 8 Pro 手动降噪强度滑杆（20 档，由轻到深）
 - 低延迟模式开关
 - 通过 RCSP 读写的更多设备控制项：自适应降噪，以及空间音频二级菜单（沉浸声、小米 / 杜比音频模式、头部追踪、虚拟环绕、场景渲染；已在 Redmi Buds 8 Pro 上验证，仅设备支持时可用）
 - 自动重连与指数退避、启动时自动连接上次设备
 - 系统托盘（StatusNotifierItem + DBusMenu）：
   - 图标随当前降噪模式变化
-  - 可选在图标旁显示电量数字（AppIndicator 类面板支持）
+  - 将电量百分比直接绘制到托盘图标（KDE Plasma 可用）；支持标签的 AppIndicator 类面板仍会显示左 / 右 / 盒电量
   - 菜单包含电量、降噪模式、低延迟、重新连接、断开连接和退出
 - 可配置的后台状态轮询，托盘与窗口实时刷新
 - 低电量系统通知（阈值可配置）
 - 迷你面板（电量、降噪切换、关闭按钮）
 - 自建标题栏最小化按钮，在 GNOME Wayland 下始终隐藏到托盘
 - 开机自启（用户级 `~/.config/autostart`，无需 sudo）
-- PipeWire 蓝牙编解码器、采样率和音频 Profile 显示
-- EasyEffects 检测、启动与 Flatpak 用户级安装入口
+- PipeWire 蓝牙音频信息显示，支持 `pactl` 回退与可见诊断（当前协商的编解码器、Profile、采样率、声道与 PCM 格式）
+- EasyEffects 检测、启动与 Flathub 安装入口
 - 内置本地 HTTP JSON API（仅监听 `127.0.0.1`），用于脚本和远程控制
 - RCSP 原始帧与协议日志
 - 无真实设备写入的演示模式
@@ -102,10 +113,10 @@ RFCOMM 通道由设备动态决定，不硬编码。Redmi Buds 8 Pro 在测试�
 
 ### AppImage
 ```bash
-chmod +x MiBudsController-0.3.2-x86_64.AppImage
-./MiBudsController-0.3.2-x86_64.AppImage
+chmod +x MiBudsController-0.3.3-x86_64.AppImage
+./MiBudsController-0.3.3-x86_64.AppImage
 ```
-AppImage 已包含 Python、GTK 4、libadwaita 和蓝牙相关运行库，但仍需要宿主系统提供兼容的 glibc、D-Bus 和 BlueZ。当前 AppImage 在 Fedora 45 上构建；较旧的系统可能因 glibc 版本不足而无法运行。另提供实验性的 ARM64 构建 `MiBudsController-0.3.2-aarch64.AppImage`，详见[实验性 ARM64 安装包](#实验性-arm64-安装包)。
+AppImage 已包含 Python、GTK 4、libadwaita 和蓝牙相关运行库，但仍需要宿主系统提供兼容的 glibc、D-Bus 和 BlueZ。当前 AppImage 在 Fedora 45 上构建；较旧的系统可能因 glibc 版本不足而无法运行。另提供实验性的 ARM64 构建 `MiBudsController-0.3.3-aarch64.AppImage`，详见[实验性 ARM64 安装包](#实验性-arm64-安装包)。
 
 ### Fedora / RHEL 系 RPM
 RPM 带 GPG 签名。如果已获取公钥文件（`mibuds-controller-signing-key.asc`），可先导入：
@@ -114,7 +125,7 @@ sudo rpmkeys --import ./mibuds-controller-signing-key.asc
 ```
 再安装 RPM：
 ```bash
-sudo dnf install ./mibuds-controller-0.3.2-1.fc45.noarch.rpm
+sudo dnf install ./mibuds-controller-0.3.3-1.fc45.noarch.rpm
 ```
 签名公钥指纹：
 ```text
@@ -123,15 +134,15 @@ EAC41C9F4C8C63F97F98710A7CCBE5B4D4FED2BE
 
 ### Debian / Ubuntu 系 DEB
 ```bash
-sudo apt install ./mibuds-controller_0.3.2-1_amd64.deb
+sudo apt install ./mibuds-controller_0.3.3-1_amd64.deb
 ```
 
-ARM64 用户可尝试实验性的 `mibuds-controller_0.3.2-1_arm64.deb`，详见[实验性 ARM64 安装包](#实验性-arm64-安装包)。
+ARM64 用户可尝试实验性的 `mibuds-controller_0.3.3-1_arm64.deb`，详见[实验性 ARM64 安装包](#实验性-arm64-安装包)。
 
 ### Arch Linux
 直接安装预构建包：
 ```bash
-sudo pacman -U ./mibuds-controller-0.3.2-1-any.pkg.tar.zst
+sudo pacman -U ./mibuds-controller-0.3.3-1-any.pkg.tar.zst
 ```
 
 或使用仓库内的 PKGBUILD 从源码构建：
@@ -145,8 +156,8 @@ makepkg -si
 ### 实验性 ARM64 安装包
 Release 页面提供以下实验性 ARM64 构建：
 
-- `MiBudsController-0.3.2-aarch64.AppImage`
-- `mibuds-controller_0.3.2-1_arm64.deb`
+- `MiBudsController-0.3.3-aarch64.AppImage`
+- `mibuds-controller_0.3.3-1_arm64.deb`
 
 这些包是在没有实体 ARM64 Linux 设备的情况下打包的，仅在模拟环境中做了基础检查（Python、GTK 4 / libadwaita / Gio 导入与包结构），**尚未经过真实 ARM64 硬件测试**。蓝牙 / BlueZ 集成、宿主运行库兼容性、托盘行为以及对真实耳机的控制都可能与已验证的 x86_64 构建存在差异。欢迎有 ARM64 设备的用户测试并反馈问题。
 
@@ -170,10 +181,10 @@ sudo apt install python3 python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 python3-dbus blu
 1. 在系统蓝牙设置中配对并连接 Redmi Buds 8 Pro。
 2. 启动 `mibuds-gui`。
 3. 在“设备”中选择耳机并点击“连接”，等待鉴权和状态同步完成。
-4. 在设备页面查看电量、固件和降噪状态。
+4. 在设备页面查看电量、固件和降噪状态，并在“降噪”模式下通过强度滑杆调节手动降噪档位。
 5. 在“音效设置”中切换低延迟和自适应降噪，并打开“空间音频”二级菜单配置沉浸声、音频模式、头部追踪、虚拟环绕和场景渲染。
-6. 在“音频管理”中查看当前编解码器、采样率和音频 Profile，并启动 EasyEffects 调整 Linux 系统 EQ。
-7. 在“设置”中管理自动重连、启动时连接、关闭时最小化到托盘、开机自启、语言、刷新间隔、托盘电量数字、低电量通知和本地 HTTP API。
+6. 在“音频管理”中查看当前编解码器、采样率和音频 Profile，并启动 EasyEffects（未安装时打开其 Flathub 页面）调整 Linux 系统 EQ。
+7. 在“设置”中管理自动重连、启动时连接、关闭时最小化到托盘、开机自启、语言、刷新间隔、托盘电量显示、低电量通知和本地 HTTP API。
 
 “断开连接”只会关闭应用持有的 RCSP 会话，**不会断开系统蓝牙音频连接**。会话意外中断后，应用默认按指数退避自动重试；点击“停止重试”或关闭“自动重连”即可停止。
 
@@ -186,6 +197,7 @@ sudo apt install python3 python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 python3-dbus blu
 ```bash
 curl http://127.0.0.1:8765/status
 curl -X POST http://127.0.0.1:8765/anc -H 'Content-Type: application/json' -d '{"mode": "anc"}'
+curl -X POST http://127.0.0.1:8765/noise_level -H 'Content-Type: application/json' -d '{"level": 10}'
 curl -X POST http://127.0.0.1:8765/low_latency -H 'Content-Type: application/json' -d '{"enabled": true}'
 curl -X POST http://127.0.0.1:8765/config/0x25 -H 'Content-Type: application/json' -d '{"value": "01"}'
 ```
@@ -193,6 +205,7 @@ curl -X POST http://127.0.0.1:8765/config/0x25 -H 'Content-Type: application/jso
 接口：
 - `GET /status` → 连接状态、设备、电量、降噪模式、低延迟和配置项
 - `POST /anc` → `{"mode": "off" | "anc" | "transparency"}` 或 `0 | 1 | 2`
+- `POST /noise_level` → `{"level": 1..20}`（手动降噪强度，由轻到深；会先关闭自适应降噪）
 - `POST /low_latency` → `{"enabled": true | false}`
 - `POST /config/<十六进制 id>` → `{"value": "<十六进制字节>"}`（例如 `0x25`）
 - `POST /reconnect`、`POST /disconnect`、`POST /refresh`、`POST /show`、`POST /mini`
@@ -259,6 +272,7 @@ GUI 测试需要可用的图形显示环境（`DISPLAY` 或 `WAYLAND_DISPLAY`）
 - 多耳机配置与配对向导尚未提供。
 - ARM64 安装包为实验性构建：仅在模拟环境中完成打包和基础检查，尚未在实体 ARM64 硬件上验证。
 - “Smart noise” 不再单独列出：在测试固件中它与自适应降噪（`0x25`）指向同一配置项。
+- 手动降噪强度滑杆目前仅对 Redmi Buds 8 Pro（`VID/PID 2717:50e3`）启用，其他机型会隐藏并显示为不支持。
 
 ## 故障排除
 
@@ -285,6 +299,12 @@ gdbus call --session --dest org.kde.StatusNotifierWatcher \
 - 先在系统蓝牙中手动连接一次。
 - 断开耳机与其他手机或电脑的连接。
 - 使用 `bluetoothctl info <MAC>` 检查 `Connected` 状态。
+
+### 未检测到蓝牙音频信息
+- 确认已安装 `pw-dump`（PipeWire）或 `pactl`（PulseAudio / pipewire-pulse）。
+- 未找到蓝牙音频输出时，音频页面会显示“音频诊断”行及探测结果。
+- 在耳机和蓝牙音频 Profile 都连接后点击刷新。
+- KDE 下请先在系统设置中确认 Profile；本应用只读取当前协商状态。
 
 ### SDP 查询失败或 Host is down
 - SDP 查询通常需要耳机已经可连接。

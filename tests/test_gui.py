@@ -49,6 +49,15 @@ class GuiTests(unittest.TestCase):
             time.sleep(0.01)
         self.assertFalse(self.window.busy)
 
+    def _wait_for(self, predicate, timeout: float = 3.0) -> None:
+        deadline = time.monotonic() + timeout
+        context = self.GLib.MainContext.default()
+        while time.monotonic() < deadline and not predicate():
+            while context.pending():
+                context.iteration(False)
+            time.sleep(0.01)
+        self.assertTrue(predicate())
+
     def test_demo_state_populates_widgets(self) -> None:
         self.assertEqual(self.window.header_status.get_label(), "Connected")
         self.assertEqual(self.window.battery_widgets["left"][0].get_label(), "86%")
@@ -144,6 +153,17 @@ class GuiTests(unittest.TestCase):
         self.assertEqual(self.window.codec_row.get_subtitle(), "AAC")
         self.assertEqual(self.window.profile_row.get_subtitle(), "a2dp-sink")
         self.assertIn("48.0 kHz", self.window.sample_rate_row.get_subtitle())
+        self.assertFalse(self.window.audio_diag_row.get_visible())
+
+    def test_audio_diagnostics_visible_on_probe_failure(self) -> None:
+        from mibuds_probe.audio import AudioProbe
+        self.window._apply_audio_info((
+            AudioProbe(None, "pw-dump is not installed; pactl is not installed"),
+            False,
+        ))
+        self.assertEqual(self.window.codec_row.get_subtitle(), "No Bluetooth audio output detected")
+        self.assertTrue(self.window.audio_diag_row.get_visible())
+        self.assertIn("pw-dump is not installed", self.window.audio_diag_row.get_subtitle())
 
     def test_worker_failure_restores_control_sensitivity(self) -> None:
         # A failed background task (e.g. the old in-process Flatpak
@@ -163,7 +183,8 @@ class GuiTests(unittest.TestCase):
         self.assertIsNotNone(self.window.client)
 
     def test_easyeffects_button_opens_flathub_when_not_installed(self) -> None:
-        self.window._apply_audio_info((None, False))
+        from mibuds_probe.audio import AudioProbe
+        self.window._apply_audio_info((AudioProbe(None), False))
         self.assertEqual(self.window.easy_button.get_label(), "Get EasyEffects on Flathub")
         with (
             patch("mibuds_probe.gui.easyeffects_installed", return_value=False),
@@ -179,7 +200,8 @@ class GuiTests(unittest.TestCase):
             self.assertTrue(button.get_sensitive())
 
     def test_easyeffects_button_launches_when_installed(self) -> None:
-        self.window._apply_audio_info((None, True))
+        from mibuds_probe.audio import AudioProbe
+        self.window._apply_audio_info((AudioProbe(None), True))
         self.assertEqual(self.window.easy_button.get_label(), "Launch EasyEffects")
         with (
             patch("mibuds_probe.gui.easyeffects_installed", return_value=True),
@@ -254,6 +276,60 @@ class GuiTests(unittest.TestCase):
         self._wait_idle()
         self.assertEqual(self.window.last_state["configs"]["0x25"]["value"], "00")
 
+    def test_anc_level_slider_tracks_mode_and_adaptive(self) -> None:
+        from mibuds_probe.protocol import RcspAncModes
+        scale = self.window.anc_level_scale
+        self.assertIsNotNone(scale)
+        self.assertFalse(scale.get_sensitive())
+        self.assertEqual(self.window.anc_level_row.get_subtitle(), "Available in Noise cancelling mode")
+
+        self.window._on_anc_clicked(int(RcspAncModes.NOISE_CANCELLING))
+        self._wait_idle()
+        self.assertTrue(scale.get_sensitive())
+        self.assertEqual(scale.get_value(), 1.0)
+
+        scale.set_value(10)
+        self._wait_for(lambda: (
+            not self.window.busy
+            and self.window.last_state.get("configs", {}).get("0x0B", {}).get("value") == "0109"
+        ))
+        self.assertEqual(self.window.last_state["configs"]["0x0B"]["value"], "0109")
+        self.assertEqual(scale.get_value(), 10.0)
+
+        adaptive_row = self.window.config_switches["0x25"][0]
+        adaptive_row.set_active(True)
+        self._wait_idle()
+        self.assertFalse(scale.get_sensitive())
+        self.assertEqual(
+            self.window.anc_level_row.get_subtitle(),
+            "Turn off Adaptive ANC to adjust the level manually",
+        )
+        self.assertEqual(self.window.last_state["configs"]["0x0B"]["value"], "0109")
+
+        adaptive_row.set_active(False)
+        self._wait_idle()
+        self.assertTrue(scale.get_sensitive())
+
+    def test_anc_level_write_disables_adaptive(self) -> None:
+        adaptive_row = self.window.config_switches["0x25"][0]
+        adaptive_row.set_active(True)
+        self._wait_idle()
+        self.assertEqual(self.window.last_state["configs"]["0x25"]["value"], "01")
+        self.assertFalse(self.window.anc_level_scale.get_sensitive())
+        self.window._apply_external_action("noise_level", {"level": 7})
+        self._wait_idle()
+        self.assertEqual(self.window.last_state["configs"]["0x25"]["value"], "00")
+        self.assertEqual(self.window.last_state["configs"]["0x0B"]["value"], "0106")
+        self.assertEqual(self.window.last_state["run_info"]["anc_mode"], 1)
+        self.assertTrue(self.window.anc_level_scale.get_sensitive())
+
+    def test_anc_level_slider_unsupported_model(self) -> None:
+        self.window._apply_state({
+            "device_info": {"vid": "0x1234", "pid": "0x5678"},
+        })
+        self.assertFalse(self.window.anc_level_scale.get_sensitive())
+        self.assertEqual(self.window.anc_level_row.get_subtitle(), "Not supported by this device")
+
     def test_spatial_audio_dialog_controls(self) -> None:
         self.window._open_spatial_dialog()
         self.assertIsNotNone(self.window.spatial_dialog)
@@ -293,8 +369,14 @@ class GuiTests(unittest.TestCase):
         if self.window.tray is None:
             self.skipTest("System tray unavailable")
         from mibuds_probe.protocol import RcspAncModes
-        self.assertEqual(self.window.tray._properties["IconName"].unpack(), "mibuds-off-symbolic")
+        # Dynamic battery icon is active by default: IconName is cleared so
+        # hosts render IconPixmap instead of the static themed icon.
+        self.assertEqual(self.window.tray._properties["IconName"].unpack(), "")
+        self.assertTrue(self.window.tray._properties["IconPixmap"].unpack())
         self.assertEqual(self.window.tray._properties["XAyatanaLabel"].unpack(), "86/84/65")
+        self.window.tray.set_show_battery(False)
+        self.assertEqual(self.window.tray._properties["IconName"].unpack(), "mibuds-off-symbolic")
+        self.assertEqual(self.window.tray._properties["IconPixmap"].unpack(), [])
         self.window._on_anc_clicked(int(RcspAncModes.NOISE_CANCELLING))
         self._wait_idle()
         self.assertEqual(self.window.tray._properties["IconName"].unpack(), "mibuds-anc-symbolic")
@@ -393,6 +475,25 @@ class GuiTests(unittest.TestCase):
                 while context.pending():
                     context.iteration(False)
                 time.sleep(0.01)
+            self.assertEqual(self.window.last_state["run_info"]["anc_mode"], 1)
+
+            request = Request(
+                f"http://127.0.0.1:{port}/noise_level",
+                data=json.dumps({"level": 10}).encode(),
+                method="POST",
+                headers={"Content-Type": "application/json"},
+            )
+            with urlopen(request, timeout=3) as response:
+                self.assertEqual(response.status, 202)
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline and (
+                self.window.busy
+                or self.window.last_state.get("configs", {}).get("0x0B", {}).get("value") != "0109"
+            ):
+                while context.pending():
+                    context.iteration(False)
+                time.sleep(0.01)
+            self.assertEqual(self.window.last_state["configs"]["0x0B"]["value"], "0109")
             self.assertEqual(self.window.last_state["run_info"]["anc_mode"], 1)
         finally:
             self.window.http_row.set_active(False)

@@ -17,22 +17,32 @@ from .bluez import BlueZ, Device, RfcommTransport, find_rfcomm_channel
 from .audio import (
     EASYEFFECTS_FLATHUB_URL,
     AudioInfo,
+    AudioProbe,
     easyeffects_installed,
-    get_audio_info,
     launch_easyeffects,
     open_audio_settings,
     open_easyeffects_flathub_page,
+    probe_audio_info,
 )
 from .client import ProtocolError, RcspClient
 from .http_api import ControlApiServer
 from .i18n import set_language, t
-from .protocol import ConfigId, RcspAncModes
+from .protocol import (
+    ANC_LEVEL_COUNT,
+    ANC_LEVEL_MAX,
+    ConfigId,
+    RcspAncModes,
+    encode_anc_level,
+    parse_anc_level,
+)
 from .settings import Settings
 
 CONFIG_CONTROLS = (
     ("0x25", "Adaptive ANC", "Let the earbuds adjust noise cancelling to your surroundings.", int(ConfigId.ADAPTIVE_ANC)),
 )
 BATTERY_NAMES = {"left": "Left earbud", "right": "Right earbud", "case": "Charging case"}
+ANC_LEVEL_MODELS = {("0x2717", "0x50e3"): ANC_LEVEL_COUNT}
+ANC_LEVEL_DEBOUNCE_MS = 300
 SPATIAL_AUDIO_MODES = (("Xiaomi spatial audio", 0), ("Dolby spatial audio", 1))
 SPATIAL_SCENES = (
     ("Off", None),
@@ -66,6 +76,7 @@ class DemoSession:
     is_connected = True
 
     def __init__(self) -> None:
+        self._anc_strength = 0
         self.state = {
             "errors": [],
             "device_info": {
@@ -81,6 +92,7 @@ class DemoSession:
             },
             "run_info": {"anc_mode": int(RcspAncModes.OFF)},
             "configs": {
+                "0x0B": {"reported_id": 0x0B, "value": "0000"},
                 "0x1D": {"reported_id": 0x1D, "value": "00"},
                 "0x1E": {"reported_id": 0x1E, "value": "00"},
                 "0x25": {"reported_id": 0x25, "value": "00"},
@@ -104,13 +116,39 @@ class DemoSession:
 
     def set_anc_mode(self, mode: int) -> int:
         self.state["run_info"]["anc_mode"] = mode
+        if mode == int(RcspAncModes.OFF):
+            value = encode_anc_level(0, 0)
+        elif mode == int(RcspAncModes.TRANSPARENCY):
+            value = encode_anc_level(2, 0)
+        else:
+            value = encode_anc_level(1, self._anc_strength)
+        self.state["configs"][f"0x{int(ConfigId.ANC_LEVEL):02X}"] = {
+            "reported_id": int(ConfigId.ANC_LEVEL),
+            "value": value.hex(),
+        }
         return 0
+
+    def set_anc_level(self, mode: int, strength: int) -> int:
+        return self.set_config(int(ConfigId.ANC_LEVEL), encode_anc_level(mode, strength))
 
     def set_config(self, config_id: int, value: bytes) -> int:
         self.state["configs"][f"0x{config_id:02X}"] = {
             "reported_id": config_id,
             "value": value.hex(),
         }
+        if config_id == int(ConfigId.ANC_LEVEL):
+            parsed = parse_anc_level(value)
+            if parsed is not None:
+                mode, strength = parsed
+                self.state["run_info"]["anc_mode"] = mode
+                if mode == 1:
+                    self._anc_strength = strength
+        elif config_id == int(ConfigId.ADAPTIVE_ANC) and value == b"\x01":
+            self.state["run_info"]["anc_mode"] = int(RcspAncModes.NOISE_CANCELLING)
+            self.state["configs"][f"0x{int(ConfigId.ANC_LEVEL):02X}"] = {
+                "reported_id": int(ConfigId.ANC_LEVEL),
+                "value": encode_anc_level(1, self._anc_strength).hex(),
+            }
         if config_id == int(ConfigId.SPATIAL_AUDIO_SWITCH):
             self.state["configs"]["0x1E"] = {
                 "reported_id": int(ConfigId.SPATIAL_AUDIO_BITMAP),
@@ -156,6 +194,12 @@ class ControllerWindow(Adw.ApplicationWindow):
         self._low_notified: set[str] = set()
         self.config_switches: dict[str, tuple[Adw.SwitchRow, int]] = {}
         self._config_supported: dict[str, bool] = {}
+        self.anc_level_row: Adw.ActionRow | None = None
+        self.anc_level_scale: Gtk.Scale | None = None
+        self._anc_level_supported = False
+        self._anc_level_remembered = 0
+        self._anc_level_timer_id = 0
+        self._pending_anc_level: int | None = None
         self._language_choices: list[tuple[str, str]] = []
         self.spatial_row: Adw.ActionRow | None = None
         self.spatial_dialog: Adw.Dialog | None = None
@@ -364,6 +408,21 @@ class ControllerWindow(Adw.ApplicationWindow):
         noise_group.add(mode_row)
         self.noise_summary = Adw.ActionRow(title=t("Current state"), subtitle=t("Ambient sound off"))
         noise_group.add(self.noise_summary)
+        self.anc_level_row = Adw.ActionRow(title=t("Noise cancelling level"), subtitle=t("Light to deep"))
+        self.anc_level_scale = Gtk.Scale.new_with_range(
+            Gtk.Orientation.HORIZONTAL,
+            1,
+            ANC_LEVEL_COUNT,
+            1,
+        )
+        self.anc_level_scale.set_digits(0)
+        self.anc_level_scale.set_draw_value(True)
+        self.anc_level_scale.set_value_pos(Gtk.PositionType.RIGHT)
+        self.anc_level_scale.set_size_request(220, -1)
+        self.anc_level_scale.set_sensitive(False)
+        self.anc_level_scale.connect("value-changed", self._on_anc_level_changed)
+        self.anc_level_row.add_suffix(self.anc_level_scale)
+        noise_group.add(self.anc_level_row)
         page.add(noise_group)
 
         info_group = Adw.PreferencesGroup(title=t("Device information"))
@@ -429,6 +488,9 @@ class ControllerWindow(Adw.ApplicationWindow):
         self.audio_format_row = Adw.ActionRow(title=t("PCM format"), subtitle="--")
         for row in (self.codec_row, self.profile_row, self.sample_rate_row, self.audio_format_row):
             group.add(row)
+        self.audio_diag_row = Adw.ActionRow(title=t("Audio diagnostics"), subtitle="")
+        self.audio_diag_row.set_visible(False)
+        group.add(self.audio_diag_row)
         actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         refresh = Gtk.Button(label=t("Refresh"))
         refresh.connect("clicked", lambda _button: self.refresh_audio_info())
@@ -720,7 +782,7 @@ class ControllerWindow(Adw.ApplicationWindow):
         if self._audio_refreshing:
             return
         if self.demo:
-            self._apply_audio_info((None, True))
+            self._apply_audio_info((AudioProbe(None), True))
             return
         device = self.device or self._selected_device()
         if device is None:
@@ -729,26 +791,31 @@ class ControllerWindow(Adw.ApplicationWindow):
         self._audio_refreshing = True
         self._run_worker(
             t("Reading PipeWire audio information"),
-            lambda: (get_audio_info(device.address), easyeffects_installed()),
+            lambda: (probe_audio_info(device.address), easyeffects_installed()),
             self._apply_audio_info,
             lambda _error: setattr(self, "_audio_refreshing", False),
             lock_controls=False,
         )
 
-    def _apply_audio_info(self, result: tuple[object, bool]) -> None:
+    def _apply_audio_info(self, result: tuple[AudioProbe, bool]) -> None:
         self._audio_refreshing = False
-        info, easy_installed = result
+        probe, easy_installed = result
+        info = probe.info
         if info is None:
             self.codec_row.set_subtitle(t("No Bluetooth audio output detected"))
             self.profile_row.set_subtitle("--")
             self.sample_rate_row.set_subtitle("--")
             self.audio_format_row.set_subtitle("--")
+            self.audio_diag_row.set_subtitle(probe.diagnostic)
+            self.audio_diag_row.set_visible(bool(probe.diagnostic))
         else:
             self.codec_row.set_subtitle(str(info.codec))
             self.profile_row.set_subtitle(str(info.profile))
             rate = f"{info.sample_rate / 1000:.1f} kHz" if info.sample_rate else "--"
             self.sample_rate_row.set_subtitle(t("{rate} / {channels} channels", rate=rate, channels=info.channels or "--"))
             self.audio_format_row.set_subtitle(str(info.format))
+            self.audio_diag_row.set_subtitle("")
+            self.audio_diag_row.set_visible(False)
         self.easy_status_row.set_subtitle(
             t("Installed") if easy_installed
             else t("Not installed (get it from Flathub, then refresh)")
@@ -944,7 +1011,7 @@ class ControllerWindow(Adw.ApplicationWindow):
         self.device_dropdown.set_sensitive(False)
         self._show_banner(t("Demo mode: all changes are simulated locally and are not sent to the earbuds."))
         self._append_log("DEMO session ready")
-        self._apply_audio_info((AudioInfo(
+        self._apply_audio_info((AudioProbe(AudioInfo(
             sink_id=112,
             sink_name="bluez_output.demo",
             device_name="REDMI Buds 8 Pro",
@@ -953,7 +1020,7 @@ class ControllerWindow(Adw.ApplicationWindow):
             sample_rate=48000,
             channels=2,
             format="S16LE",
-        ), True))
+        )), True))
 
     def refresh_devices(self) -> None:
         if self.demo or self.busy:
@@ -1132,6 +1199,7 @@ class ControllerWindow(Adw.ApplicationWindow):
         return None
 
     def _after_disconnect(self) -> None:
+        self._cancel_anc_level_timer()
         self.client = None
         self.device = None
         self.channel = None
@@ -1194,7 +1262,80 @@ class ControllerWindow(Adw.ApplicationWindow):
         except ProtocolError:
             previous = self.last_state.get("run_info", {}) if isinstance(self.last_state, dict) else {}
             run_info = {**(previous if isinstance(previous, dict) else {}), "anc_mode": mode}
-        return self._merged_state(run_info=run_info)
+        configs: dict[str, object] = {}
+        level_id = int(ConfigId.ANC_LEVEL)
+        try:
+            configs[f"0x{level_id:02X}"] = self.client.read_config(level_id, timeout=2.5)
+        except ProtocolError:
+            pass
+        return self._merged_state(run_info=run_info, configs=configs)
+
+    def _on_anc_level_changed(self, scale: Gtk.Scale) -> None:
+        if self.syncing or not self._anc_level_supported:
+            return
+        if self.busy or self.client is None:
+            self._update_anc_level_control(self.last_state)
+            return
+        level = int(round(scale.get_value())) - 1
+        if not 0 <= level <= ANC_LEVEL_MAX:
+            return
+        if self._anc_level_timer_id:
+            GLib.source_remove(self._anc_level_timer_id)
+        self._pending_anc_level = level
+        self._anc_level_timer_id = GLib.timeout_add(ANC_LEVEL_DEBOUNCE_MS, self._apply_pending_anc_level)
+
+    def _apply_pending_anc_level(self) -> bool:
+        self._anc_level_timer_id = 0
+        level = self._pending_anc_level
+        self._pending_anc_level = None
+        if level is None:
+            return False
+        if self.closing or self.client is None or self.busy or not self._anc_level_supported:
+            self._update_anc_level_control(self.last_state)
+            return False
+        self._run_worker(
+            t("Setting noise cancelling level"),
+            lambda: self._write_anc_level(level),
+            self._apply_state,
+            self._on_write_failed,
+        )
+        return False
+
+    def _cancel_anc_level_timer(self) -> None:
+        if self._anc_level_timer_id:
+            GLib.source_remove(self._anc_level_timer_id)
+            self._anc_level_timer_id = 0
+        self._pending_anc_level = None
+
+    def _write_anc_level(self, strength: int) -> dict[str, object]:
+        assert self.client is not None
+        configs: dict[str, object] = {}
+        previous_configs = self.last_state.get("configs", {}) if isinstance(self.last_state, dict) else {}
+        adaptive_id = int(ConfigId.ADAPTIVE_ANC)
+        if _first_hex_byte(_config_hex(previous_configs, "0x25")) not in (None, 0):
+            self.client.set_config(adaptive_id, b"\x00")
+            time.sleep(0.4)
+            try:
+                configs[f"0x{adaptive_id:02X}"] = self.client.read_config(adaptive_id, timeout=2.5)
+            except ProtocolError:
+                configs[f"0x{adaptive_id:02X}"] = {"reported_id": adaptive_id, "value": "00"}
+        mode = int(RcspAncModes.NOISE_CANCELLING)
+        level_id = int(ConfigId.ANC_LEVEL)
+        self.client.set_anc_level(mode, strength)
+        time.sleep(0.4)
+        try:
+            configs[f"0x{level_id:02X}"] = self.client.read_config(level_id, timeout=2.5)
+        except ProtocolError:
+            configs[f"0x{level_id:02X}"] = {
+                "reported_id": level_id,
+                "value": encode_anc_level(mode, strength).hex(),
+            }
+        try:
+            run_info = self.client.read_run_info(timeout=2.5)
+        except ProtocolError:
+            previous = self.last_state.get("run_info", {}) if isinstance(self.last_state, dict) else {}
+            run_info = {**(previous if isinstance(previous, dict) else {}), "anc_mode": mode}
+        return self._merged_state(run_info=run_info, configs=configs)
 
     def _on_low_latency_changed(self, _row, _param) -> None:
         if self.syncing or self.busy or self.client is None:
@@ -1237,7 +1378,35 @@ class ControllerWindow(Adw.ApplicationWindow):
             self.syncing = False
 
     def _write_config_switch(self, config_id: int, enabled: bool) -> dict[str, object]:
+        if config_id == int(ConfigId.ADAPTIVE_ANC):
+            return self._write_adaptive_anc(enabled)
         return self._write_config(config_id, bytes((1 if enabled else 0,)))
+
+    def _write_adaptive_anc(self, enabled: bool) -> dict[str, object]:
+        assert self.client is not None
+        config_id = int(ConfigId.ADAPTIVE_ANC)
+        value = bytes((1 if enabled else 0,))
+        self.client.set_config(config_id, value)
+        time.sleep(0.4)
+        configs: dict[str, object] = {}
+        try:
+            configs[f"0x{config_id:02X}"] = self.client.read_config(config_id, timeout=2.5)
+        except ProtocolError:
+            configs[f"0x{config_id:02X}"] = {"reported_id": config_id, "value": value.hex()}
+        run_info: dict[str, object] | None = None
+        if enabled:
+            level_id = int(ConfigId.ANC_LEVEL)
+            try:
+                configs[f"0x{level_id:02X}"] = self.client.read_config(level_id, timeout=2.5)
+            except ProtocolError:
+                pass
+            try:
+                run_info = self.client.read_run_info(timeout=2.5)
+            except ProtocolError:
+                previous = self.last_state.get("run_info", {}) if isinstance(self.last_state, dict) else {}
+                run_info = {**(previous if isinstance(previous, dict) else {}),
+                            "anc_mode": int(RcspAncModes.NOISE_CANCELLING)}
+        return self._merged_state(run_info=run_info, configs=configs)
 
     def _write_config(self, config_id: int, value: bytes, delay: float = 0.3) -> dict[str, object]:
         assert self.client is not None
@@ -1547,6 +1716,56 @@ class ControllerWindow(Adw.ApplicationWindow):
                 merged[key] = value
         return merged
 
+    def _update_anc_level_control(self, state: dict[str, object]) -> None:
+        if self.anc_level_row is None or self.anc_level_scale is None:
+            return
+        was_syncing = self.syncing
+        self.syncing = True
+        try:
+            info = state.get("device_info", {}) if isinstance(state, dict) else {}
+            vid = str(info.get("vid", "")).strip().casefold() if isinstance(info, dict) else ""
+            pid = str(info.get("pid", "")).strip().casefold() if isinstance(info, dict) else ""
+            level_count = ANC_LEVEL_MODELS.get((vid, pid))
+            configs = state.get("configs", {}) if isinstance(state, dict) else {}
+            parsed = None
+            raw_hex = _config_hex(configs, "0x0B")
+            if raw_hex:
+                try:
+                    parsed = parse_anc_level(bytes.fromhex(raw_hex))
+                except ValueError:
+                    parsed = None
+            supported = level_count is not None and parsed is not None
+            self._anc_level_supported = supported
+            run_info = state.get("run_info", {}) if isinstance(state, dict) else {}
+            mode = run_info.get("anc_mode") if isinstance(run_info, dict) else None
+            adaptive = _first_hex_byte(_config_hex(configs, "0x25")) not in (None, 0)
+            connected = self.client is not None
+            if parsed is not None and mode == int(RcspAncModes.NOISE_CANCELLING):
+                self._anc_level_remembered = parsed[1]
+            if mode == int(RcspAncModes.NOISE_CANCELLING) and parsed is not None:
+                self.anc_level_scale.set_value(parsed[1] + 1)
+            else:
+                self.anc_level_scale.set_value(self._anc_level_remembered + 1)
+            if not connected:
+                subtitle = t("Light to deep")
+                sensitive = False
+            elif not supported:
+                subtitle = t("Not supported by this device")
+                sensitive = False
+            elif mode != int(RcspAncModes.NOISE_CANCELLING):
+                subtitle = t("Available in Noise cancelling mode")
+                sensitive = False
+            elif adaptive:
+                subtitle = t("Turn off Adaptive ANC to adjust the level manually")
+                sensitive = False
+            else:
+                subtitle = t("Light to deep")
+                sensitive = not self.busy
+            self.anc_level_row.set_subtitle(subtitle)
+            self.anc_level_scale.set_sensitive(sensitive)
+        finally:
+            self.syncing = was_syncing
+
     def _apply_state(self, state: dict[str, object]) -> None:
         if state and self.last_state and state is not self.last_state:
             state = self._merge_partial_state(self.last_state, state)
@@ -1621,6 +1840,7 @@ class ControllerWindow(Adw.ApplicationWindow):
             if low_latency is not None:
                 self.low_latency = low_latency
                 self.low_latency_row.set_active(low_latency)
+            self._update_anc_level_control(state)
             self._update_spatial_dialog(state)
             self.channel_row.set_subtitle(str(self.channel or "--"))
             if self.tray is not None:
@@ -1693,6 +1913,7 @@ class ControllerWindow(Adw.ApplicationWindow):
             title = self.device.name if self.device and connected else t("MiBuds Controller")
             text = t("RCSP connected") if connected else (t("Waiting for reconnect") if self.retry_pending else t("Disconnected"))
             self.tray.update(title, text, connected)
+        self._update_anc_level_control(self.last_state)
 
     def _schedule_polling(self) -> None:
         if self._poll_timer_id:
@@ -1814,6 +2035,14 @@ class ControllerWindow(Adw.ApplicationWindow):
                 return False, "Invalid ANC mode"
             GLib.idle_add(self._apply_external_action, action, params)
             return True, None
+        if action == "noise_level":
+            level = params.get("level")
+            if isinstance(level, bool) or not isinstance(level, int) or not 1 <= level <= ANC_LEVEL_COUNT:
+                return False, "Invalid ANC level"
+            if not self._anc_level_supported:
+                return False, "Not supported by this device"
+            GLib.idle_add(self._apply_external_action, action, params)
+            return True, None
         if action == "low_latency":
             if not isinstance(params.get("enabled"), bool):
                 return False, "Invalid enabled flag"
@@ -1844,6 +2073,22 @@ class ControllerWindow(Adw.ApplicationWindow):
             mode = int(params.get("mode", 0))
             if self.client is not None and not self.busy:
                 self._on_anc_clicked(mode)
+        elif action == "noise_level":
+            level = params.get("level")
+            if (
+                isinstance(level, int)
+                and not isinstance(level, bool)
+                and 1 <= level <= ANC_LEVEL_COUNT
+                and self.client is not None
+                and not self.busy
+                and self._anc_level_supported
+            ):
+                self._run_worker(
+                    t("Setting noise cancelling level"),
+                    lambda: self._write_anc_level(level - 1),
+                    self._apply_state,
+                    self._on_write_failed,
+                )
         elif action == "low_latency":
             desired = bool(params.get("enabled"))
             if self.client is not None and not self.busy:
@@ -2013,6 +2258,7 @@ class ControllerWindow(Adw.ApplicationWindow):
     def shutdown_session(self) -> None:
         self.closing = True
         self._cancel_retry()
+        self._cancel_anc_level_timer()
         if self._poll_timer_id:
             GLib.source_remove(self._poll_timer_id)
             self._poll_timer_id = 0

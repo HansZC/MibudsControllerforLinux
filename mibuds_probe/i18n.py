@@ -103,7 +103,13 @@ ZH_CN = {
     "Install": "安装",
     "Reading PipeWire audio information": "正在读取 PipeWire 音频信息",
     "Please select an earbud first, then read audio information.": "请先选择耳机，再读取音频信息。",
+    "Noise cancelling level": "降噪强度",
+    "Light to deep": "由轻到深",
+    "Available in Noise cancelling mode": "仅在降噪模式下可用",
+    "Turn off Adaptive ANC to adjust the level manually": "关闭自适应降噪后可手动调节强度",
+    "Setting noise cancelling level": "正在设置降噪强度",
     "No Bluetooth audio output detected": "未检测到蓝牙音频输出",
+    "Audio diagnostics": "音频诊断",
     "Could not open system sound settings automatically; open your desktop audio settings manually.":
         "无法自动打开系统声音设置，请手动打开桌面环境的音频设置。",
     "Failed to launch EasyEffects; check the Flatpak or package installation.":

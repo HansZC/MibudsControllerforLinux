@@ -1,5 +1,5 @@
 Name:           mibuds-controller
-Version:        0.3.2
+Version:        0.3.3
 Release:        1%{?dist}
 Summary:        Linux controller for Redmi Buds 8 Pro
 
@@ -47,6 +47,17 @@ install -m 0644 packaging/mibuds-controller.svg %{buildroot}%{_datadir}/icons/hi
 %{_datadir}/icons/hicolor/scalable/apps/mibuds-controller.svg
 
 %changelog
+* Tue Dec 22 2026 MiBudsController Linux Contributors - 0.3.3-1
+- Add a 20-step manual noise cancelling level slider for Redmi Buds 8 Pro
+- Improve Bluetooth audio probing with pactl fallback and diagnostics
+- Draw the lower earbud battery level into the tray icon via IconPixmap
+  so KDE Plasma can display it
+- Refresh only changed state after writes and keep last readings on
+  partial refreshes
+- Only mark the session lost after three consecutive unanswered polls
+- Restore control sensitivity after any background worker finishes
+- Open the Flathub page for EasyEffects instead of installing in-process
+
 * Mon Dec 21 2026 MiBudsController Linux Contributors - 0.3.2-1
 - Fix KDE Plasma tray icon refresh: use standard SNI property types, emit
   NewIcon/NewTitle/NewToolTip signals and ship theme-aware symbolic icons

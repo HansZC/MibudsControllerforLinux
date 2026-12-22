@@ -36,7 +36,9 @@ class RcspAncModes(IntEnum):
 
 class ConfigId(IntEnum):
     AUDIO_MODE = 0x01
-    EFFECT_STRENGTH = 0x0B
+    # 0x0B is [ANC mode, strength] on Redmi Buds 8 Pro: mode 0/1/2 and
+    # strength 0-19 (20 manual levels, light to deep).
+    ANC_LEVEL = 0x0B
     SPATIAL_AUDIO_SWITCH = 0x1D
     SPATIAL_AUDIO_BITMAP = 0x1E
     ADAPTIVE_ANC = 0x25
@@ -47,7 +49,7 @@ class ConfigId(IntEnum):
 
 READ_ONLY_CONFIG_IDS = (
     ConfigId.AUDIO_MODE,
-    ConfigId.EFFECT_STRENGTH,
+    ConfigId.ANC_LEVEL,
     ConfigId.SPATIAL_AUDIO_SWITCH,
     ConfigId.SPATIAL_AUDIO_BITMAP,
     ConfigId.ADAPTIVE_ANC,
@@ -159,6 +161,27 @@ def encode_set_config(config_id: int, values: bytes) -> bytes:
     if not 0 <= config_id <= 0xFF or len(values) > 0xFD:
         raise ValueError("Invalid config ID or value length")
     return bytes((len(values) + 2, 0, config_id)) + values
+
+
+ANC_LEVEL_COUNT = 20
+ANC_LEVEL_MAX = ANC_LEVEL_COUNT - 1
+
+
+def encode_anc_level(mode: int, strength: int) -> bytes:
+    if mode not in (0, 1, 2):
+        raise ValueError("ANC mode must be 0, 1 or 2")
+    if not 0 <= strength <= ANC_LEVEL_MAX:
+        raise ValueError(f"ANC strength must be 0..{ANC_LEVEL_MAX}")
+    return bytes((mode, strength))
+
+
+def parse_anc_level(value: bytes) -> tuple[int, int] | None:
+    if len(value) != 2:
+        return None
+    mode, strength = value
+    if mode not in (0, 1, 2) or not 0 <= strength <= ANC_LEVEL_MAX:
+        return None
+    return mode, strength
 
 
 def auth_challenge(random: bytes) -> bytes:

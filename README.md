@@ -4,11 +4,21 @@
 
 MiBudsController Linux is a desktop application written in Python with GTK 4 and libadwaita. It is inspired by [FallenLeeee/MiBudsController](https://github.com/FallenLeeee/MiBudsController) (Windows) and follows the feature ideas of [OpenFreebuds](https://github.com/melianmiko/OpenFreebuds) (desktop tray controller for wireless earbuds): a live system tray icon, battery readouts, quick noise-control actions, background refresh, notifications and a local HTTP API for scripting.
 
-Current version: **0.3.2**
+Current version: **0.3.3**
 
 中文文档：[README.zh-CN.md](README.zh-CN.md)
 
-## Release highlights (0.3.2)
+## Release highlights (0.3.3)
+
+- **Battery level in the tray icon**: the lower earbud's battery percentage (or the charging case when no earbud reports) is drawn directly into the tray icon through `IconPixmap`, so the level is visible on KDE Plasma where `XAyatanaLabel` is ignored. Panels with label support still show the left / right / case label; the static mode icon returns when the battery display is off, no level is known or the earbuds are disconnected.
+- **Manual noise cancelling level**: Redmi Buds 8 Pro users get a 20-step noise cancelling strength slider (wire values 0–19, shown as levels 1–20, light to deep; config `0x0B`). The encoding, range and write/read-back were verified on firmware 1.3.8.3. It is shown only in Noise cancelling mode and disabled while Adaptive ANC is active; adjusting the slider disables Adaptive ANC first.
+- **Bluetooth audio and codec detection**: audio probing now matches BlueZ addresses case-insensitively, accepts more Bluetooth sink node layouts, falls back to `pactl` when `pw-dump` misses the sink, and prefers the negotiated PCM sample specification over format capability lists. When detection still fails, the Audio page shows a visible diagnostics result instead of only "No Bluetooth audio output detected".
+- **Faster control changes**: changing noise cancelling or another configuration now re-reads only the changed item instead of the full state, so controls become responsive again in about a second; partial read-backs keep the previous battery and configuration readings.
+- **More robust connection handling**: a single failed write/read-back or one unanswered poll no longer marks the session as lost; the session only goes offline after three consecutive polls with no answer at all, and background worker failures always restore control sensitivity.
+- **EasyEffects**: when EasyEffects is not installed, the button now opens its Flathub page in the default browser; when installed, it launches EasyEffects directly.
+- Includes all 0.3.2 features: KDE Plasma tray refresh fix and mini panel behavior.
+
+## 0.3.2 highlights
 
 - **KDE Plasma tray fix**: tray properties now use the standard StatusNotifierItem types, emit the `NewIcon` / `NewTitle` / `NewToolTip` signals KDE listens to, and ship theme-aware symbolic icons, so the icon refreshes correctly and stays visible on dark panels.
 - **Mini panel**: clicking "Main window" now closes the mini panel automatically.
@@ -30,20 +40,21 @@ Current version: **0.3.2**
 - Live battery levels for both earbuds and the charging case
 - Firmware version, VID/PID and RFCOMM channel display
 - Noise cancelling modes: Off / Noise cancelling / Transparency
+- Manual noise cancelling strength slider with 20 levels (light to deep) on Redmi Buds 8 Pro
 - Low latency mode toggle
 - Extra device controls over RCSP: Adaptive ANC and a Spatial audio sub-menu (immersive sound, Xiaomi / Dolby audio mode, head tracking, virtual surround and scene rendering; verified on Redmi Buds 8 Pro and shown only when the earbuds report them)
 - Automatic reconnect with exponential backoff, connect on startup
 - System tray (StatusNotifierItem + DBusMenu):
   - icon changes with the active noise cancelling mode
-  - optional numeric battery label next to the icon (AppIndicator-based panels)
+  - battery percentage drawn into the tray icon (works on KDE Plasma); optional left / right / case label for AppIndicator-based panels
   - menu with battery levels, noise cancelling modes, low latency, reconnect, disconnect and quit
 - Background status polling (configurable interval) so the tray and window stay up to date
 - Low battery system notifications with configurable threshold
 - Mini panel with battery, noise cancelling and a close button
 - Custom title bar minimize button that always hides to the window tray on GNOME Wayland
 - Start at login (user-level `~/.config/autostart`, no sudo)
-- Bluetooth audio information from PipeWire (codec, profile, sample rate, channels, format)
-- EasyEffects detection, launch and Flatpak installation entry
+- Bluetooth audio information from PipeWire with a `pactl` fallback and visible diagnostics (negotiated codec, profile, sample rate, channels, PCM format)
+- EasyEffects detection, launch and Flathub installation link
 - Built-in local HTTP JSON API on `127.0.0.1` for scripting and remote control
 - RCSP frame / protocol log viewer
 - Demo mode that never connects to or writes real earbuds
@@ -102,11 +113,11 @@ The RFCOMM channel is resolved dynamically. Redmi Buds 8 Pro used channel `28` o
 
 ### AppImage
 ```bash
-chmod +x MiBudsController-0.3.2-x86_64.AppImage
-./MiBudsController-0.3.2-x86_64.AppImage
+chmod +x MiBudsController-0.3.3-x86_64.AppImage
+./MiBudsController-0.3.3-x86_64.AppImage
 ```
 
-The AppImage bundles Python, GTK 4, libadwaita and Bluetooth libraries, but still needs a compatible glibc, D-Bus and BlueZ from the host. It was built on Fedora 45; older systems may fail due to the glibc version. An experimental ARM64 build is also published as `MiBudsController-0.3.2-aarch64.AppImage`; see [Experimental ARM64 packages](#experimental-arm64-packages).
+The AppImage bundles Python, GTK 4, libadwaita and Bluetooth libraries, but still needs a compatible glibc, D-Bus and BlueZ from the host. It was built on Fedora 45; older systems may fail due to the glibc version. An experimental ARM64 build is also published as `MiBudsController-0.3.3-aarch64.AppImage`; see [Experimental ARM64 packages](#experimental-arm64-packages).
 
 ### Fedora / RHEL RPM
 The RPM is GPG signed. If you have the public key file (`mibuds-controller-signing-key.asc`), import it first:
@@ -115,7 +126,7 @@ sudo rpmkeys --import ./mibuds-controller-signing-key.asc
 ```
 Then install:
 ```bash
-sudo dnf install ./mibuds-controller-0.3.2-1.fc45.noarch.rpm
+sudo dnf install ./mibuds-controller-0.3.3-1.fc45.noarch.rpm
 ```
 Signing key fingerprint:
 ```text
@@ -124,15 +135,15 @@ EAC41C9F4C8C63F97F98710A7CCBE5B4D4FED2BE
 
 ### Debian / Ubuntu DEB
 ```bash
-sudo apt install ./mibuds-controller_0.3.2-1_amd64.deb
+sudo apt install ./mibuds-controller_0.3.3-1_amd64.deb
 ```
 
-For ARM64, an experimental `mibuds-controller_0.3.2-1_arm64.deb` build is available; see [Experimental ARM64 packages](#experimental-arm64-packages).
+For ARM64, an experimental `mibuds-controller_0.3.3-1_arm64.deb` build is available; see [Experimental ARM64 packages](#experimental-arm64-packages).
 
 ### Arch Linux
 Install the prebuilt package:
 ```bash
-sudo pacman -U ./mibuds-controller-0.3.2-1-any.pkg.tar.zst
+sudo pacman -U ./mibuds-controller-0.3.3-1-any.pkg.tar.zst
 ```
 
 Or build it from source with the included PKGBUILD:
@@ -146,8 +157,8 @@ The package is architecture-independent (`any`) and can also be installed on Arc
 ### Experimental ARM64 packages
 Experimental ARM64 builds are published on the Releases page:
 
-- `MiBudsController-0.3.2-aarch64.AppImage`
-- `mibuds-controller_0.3.2-1_arm64.deb`
+- `MiBudsController-0.3.3-aarch64.AppImage`
+- `mibuds-controller_0.3.3-1_arm64.deb`
 
 These packages were assembled without access to a physical ARM64 Linux device. They were only smoke-checked under emulation (Python, GTK 4 / libadwaita / Gio imports and package structure), and have **not been tested on real ARM64 hardware**. Bluetooth / BlueZ integration, host library compatibility, tray behavior and real earbud control may differ from the verified x86_64 builds. Feedback and issue reports from ARM64 testers are welcome.
 
@@ -171,10 +182,10 @@ Package names and versions may vary between distributions.
 1. Pair and connect Redmi Buds 8 Pro in system Bluetooth settings.
 2. Start `mibuds-gui`.
 3. Select the earbuds under "Devices" and click "Connect".
-4. View battery, firmware and noise cancelling state on the device page.
+4. View battery, firmware and noise cancelling state on the device page, and adjust the manual noise cancelling level slider when Noise cancelling mode is active.
 5. Use "Sound" to toggle low latency and Adaptive ANC, and open the "Spatial audio" sub-menu for immersive sound, audio mode, head tracking, virtual surround and scene rendering.
-6. Use "Audio" to inspect the PipeWire codec, profile and sample rate, or launch EasyEffects for Linux system EQ.
-7. Use "Settings" to configure auto reconnect, startup connection, minimize to tray, autostart, language, refresh interval, tray battery label, low battery notifications and the local HTTP API.
+6. Use "Audio" to inspect the PipeWire codec, profile and sample rate, or launch EasyEffects (or open its Flathub page) for Linux system EQ.
+7. Use "Settings" to configure auto reconnect, startup connection, minimize to tray, autostart, language, refresh interval, tray battery display, low battery notifications and the local HTTP API.
 
 "Disconnect" only closes the RCSP session held by the app and does **not** disconnect system Bluetooth audio. After an unexpected session loss the app retries with exponential backoff by default; click "Stop retry" or turn off "Auto reconnect" to stop.
 
@@ -187,6 +198,7 @@ Enable "Local HTTP API" in Settings. The server binds to `127.0.0.1` only (defau
 ```bash
 curl http://127.0.0.1:8765/status
 curl -X POST http://127.0.0.1:8765/anc -H 'Content-Type: application/json' -d '{"mode": "anc"}'
+curl -X POST http://127.0.0.1:8765/noise_level -H 'Content-Type: application/json' -d '{"level": 10}'
 curl -X POST http://127.0.0.1:8765/low_latency -H 'Content-Type: application/json' -d '{"enabled": true}'
 curl -X POST http://127.0.0.1:8765/config/0x25 -H 'Content-Type: application/json' -d '{"value": "01"}'
 ```
@@ -194,6 +206,7 @@ curl -X POST http://127.0.0.1:8765/config/0x25 -H 'Content-Type: application/jso
 Endpoints:
 - `GET /status` → connection state, device, battery, ANC mode, low latency and configs
 - `POST /anc` → `{"mode": "off" | "anc" | "transparency"}` or `0 | 1 | 2`
+- `POST /noise_level` → `{"level": 1..20}` (manual noise cancelling strength, light to deep; turns off Adaptive ANC first)
 - `POST /low_latency` → `{"enabled": true | false}`
 - `POST /config/<hex id>` → `{"value": "<hex bytes>"}` (for example `0x25`)
 - `POST /reconnect`, `POST /disconnect`, `POST /refresh`, `POST /show`, `POST /mini`
@@ -258,6 +271,7 @@ GUI tests need an available display (`DISPLAY` or `WAYLAND_DISPLAY`) and tray te
 - Multi-device profiles and a pairing wizard are not included.
 - ARM64 packages are experimental: they were built and smoke-tested under emulation but have not been verified on physical ARM64 hardware.
 - "Smart noise" is not exposed separately: on tested firmware it maps to the same configuration as Adaptive ANC (`0x25`).
+- The manual noise cancelling level slider is enabled only for Redmi Buds 8 Pro (`VID/PID 2717:50e3`) and hidden as unsupported on other models.
 
 ## Troubleshooting
 
@@ -284,6 +298,12 @@ gdbus call --session --dest org.kde.StatusNotifierWatcher \
 - Connect once manually in system Bluetooth.
 - Disconnect the earbuds from other phones or computers.
 - Check `bluetoothctl info <MAC>` for `Connected`.
+
+### Bluetooth audio information is not detected
+- Make sure `pw-dump` (PipeWire) or `pactl` (PulseAudio / pipewire-pulse) is installed.
+- When no Bluetooth sink is found, the Audio page shows an "Audio diagnostics" row with the probe result.
+- Refresh after connecting both the earbuds and the Bluetooth audio profile.
+- On KDE, verify the profile in System Settings; the app only reads the negotiated state.
 
 ### SDP lookup fails or "Host is down"
 - SDP usually requires the earbuds to be connectable.

@@ -7,6 +7,7 @@ from typing import Protocol
 from urllib.parse import urlparse
 
 from . import __version__
+from .protocol import ANC_LEVEL_COUNT
 
 
 ANC_MODES = {
@@ -28,6 +29,7 @@ ENDPOINTS = [
     "GET /",
     "GET /status",
     "POST /anc {\"mode\": \"off|anc|transparency\" or 0|1|2}",
+    "POST /noise_level {\"level\": 1..20}",
     "POST /low_latency {\"enabled\": true|false}",
     "POST /config/<id> {\"value\": \"<hex bytes>\"}",
     "POST /reconnect",
@@ -88,6 +90,11 @@ def resolve_post(path: str, params: dict[str, object]) -> tuple[str, dict[str, o
         if mode not in (0, 1, 2):
             raise ApiError(400, "invalid ANC mode")
         return "anc", {"mode": mode}
+    if path == "/noise_level":
+        raw = params.get("level")
+        if isinstance(raw, bool) or not isinstance(raw, int) or not 1 <= raw <= ANC_LEVEL_COUNT:
+            raise ApiError(400, "invalid noise cancelling level")
+        return "noise_level", {"level": raw}
     if path == "/low_latency":
         raw = params.get("enabled")
         if not isinstance(raw, (bool, int)):

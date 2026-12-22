@@ -47,6 +47,7 @@ class HttpApiTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(payload["name"], "mibuds-controller")
         self.assertIn("GET /status", payload["endpoints"])
+        self.assertIn("POST /noise_level {\"level\": 1..20}", payload["endpoints"])
         status, payload = self._request("GET", "/status")
         self.assertEqual(status, 200)
         self.assertTrue(payload["connected"])
@@ -65,6 +66,16 @@ class HttpApiTests(unittest.TestCase):
             ("anc", {"mode": 0}),
             ("low_latency", {"enabled": True}),
         ])
+
+    def test_noise_level(self) -> None:
+        status, payload = self._request("POST", "/noise_level", {"level": 10})
+        self.assertEqual(status, 202)
+        self.assertEqual(payload["action"], "noise_level")
+        self.assertEqual(payload["params"], {"level": 10})
+        self.assertEqual(self.provider.actions[-1], ("noise_level", {"level": 10}))
+        for bad in (0, 21, True, "10", 9.5):
+            self.assertEqual(self._request("POST", "/noise_level", {"level": bad})[0], 400)
+        self.assertEqual(self._request("POST", "/noise_level", {})[0], 400)
 
     def test_invalid_payloads(self) -> None:
         self.assertEqual(self._request("POST", "/anc", {"mode": "loud"})[0], 400)

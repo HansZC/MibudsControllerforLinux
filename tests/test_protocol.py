@@ -7,6 +7,8 @@ import unittest
 
 from mibuds_probe.client import ProtocolTimeout, RcspClient
 from mibuds_probe.protocol import (
+    ANC_LEVEL_COUNT,
+    ANC_LEVEL_MAX,
     ConfigId,
     Frame,
     FrameParser,
@@ -14,7 +16,9 @@ from mibuds_probe.protocol import (
     Opcode,
     RcspAncModes,
     SaferPlus,
+    encode_anc_level,
     get_device_info,
+    parse_anc_level,
 )
 
 
@@ -100,6 +104,21 @@ class ProtocolTests(unittest.TestCase):
         parser.append(bytes(raw) + valid.encode())
         self.assertEqual(parser.drain(), [valid])
 
+    def test_anc_level_codec(self) -> None:
+        self.assertEqual(encode_anc_level(1, 9), b"\x01\x09")
+        self.assertEqual(encode_anc_level(1, ANC_LEVEL_MAX), b"\x01\x13")
+        self.assertEqual(parse_anc_level(b"\x01\x13"), (1, ANC_LEVEL_MAX))
+        self.assertEqual(parse_anc_level(b"\x00\x00"), (0, 0))
+        self.assertIsNone(parse_anc_level(b"\x01"))
+        self.assertIsNone(parse_anc_level(b"\x01\x14"))
+        self.assertIsNone(parse_anc_level(b"\x03\x01"))
+        with self.assertRaises(ValueError):
+            encode_anc_level(1, ANC_LEVEL_COUNT)
+        with self.assertRaises(ValueError):
+            encode_anc_level(1, -1)
+        with self.assertRaises(ValueError):
+            encode_anc_level(3, 0)
+
     def test_safer_response_is_deterministic_and_sized(self) -> None:
         challenge = bytes(range(16))
         first = SaferPlus().compute_challenge_response(challenge)
@@ -146,6 +165,11 @@ class ClientTests(unittest.TestCase):
             low_latency = transport.wait_for_frame()
             self.assertEqual(low_latency.opcode, Opcode.SET_CONFIG)
             self.assertEqual(low_latency.payload, b"\x03\x00\x2f\x01")
+
+            self.assertEqual(client.set_anc_level(int(RcspAncModes.NOISE_CANCELLING), 9), 2)
+            level = transport.wait_for_frame()
+            self.assertEqual(level.opcode, Opcode.SET_CONFIG)
+            self.assertEqual(level.payload, b"\x04\x00\x0b\x01\x09")
         finally:
             client.close()
 

@@ -9,6 +9,7 @@ from mibuds_probe.audio import (
     easyeffects_installed,
     get_audio_info,
     open_easyeffects_flathub_page,
+    probe_audio_info,
 )
 
 
@@ -49,6 +50,162 @@ class AudioTests(unittest.TestCase):
 
 def _which_flatpak_only(name: str) -> str | None:
     return "/usr/bin/flatpak" if name == "flatpak" else None
+
+
+
+class AudioProbeFallbackTests(unittest.TestCase):
+    @staticmethod
+    def _which_pactl(name: str) -> str | None:
+        return "/usr/bin/pactl" if name == "pactl" else None
+
+    @staticmethod
+    def _which_none(_name: str) -> None:
+        return None
+
+    @staticmethod
+    def _fake_check_output(pw_payload: str | None, pactl_output: str = ""):
+        def fake(command, **_kwargs):
+            if command[0] == "pw-dump":
+                if pw_payload is None:
+                    raise FileNotFoundError("pw-dump")
+                return pw_payload
+            if command[0] == "pactl":
+                return pactl_output
+            raise AssertionError(f"unexpected command {command}")
+        return fake
+
+    @staticmethod
+    def _pw_node(
+        address: str = "24:B2:31:96:68:50",
+        media_class: str | None = "Audio/Sink",
+        node_name: str = "bluez_output.24_B2_31_96_68_50.1",
+        enum_formats: list[dict] | None = None,
+    ) -> str:
+        props = {
+            "api.bluez5.address": address,
+            "api.bluez5.codec": "aac",
+            "api.bluez5.profile": "a2dp-sink",
+            "node.name": node_name,
+            "node.description": "REDMI Buds 8 Pro",
+        }
+        if media_class is not None:
+            props["media.class"] = media_class
+        return json.dumps([{
+            "id": 112,
+            "type": "PipeWire:Interface:Node",
+            "info": {
+                "props": props,
+                "params": {
+                    "EnumFormat": enum_formats or [
+                        {"format": "S16LE", "rate": 48000, "channels": 2},
+                    ],
+                },
+            },
+        }])
+
+    def test_address_match_is_case_insensitive_and_class_relaxed(self) -> None:
+        payload = self._pw_node(
+            address="24:b2:31:96:68:50",
+            media_class=None,
+            node_name="bluez_output.24_b2_31_96_68_50.1",
+        )
+        with (
+            patch("mibuds_probe.audio.shutil.which", side_effect=self._which_pactl),
+            patch(
+                "mibuds_probe.audio.subprocess.check_output",
+                side_effect=self._fake_check_output(payload),
+            ),
+        ):
+            probe = probe_audio_info("24:B2:31:96:68:50")
+        self.assertIsNotNone(probe.info)
+        self.assertEqual(probe.info.codec, "AAC")
+        self.assertEqual(probe.diagnostic, "")
+
+    def test_pactl_sample_spec_overrides_enum_format(self) -> None:
+        payload = self._pw_node(enum_formats=[
+            {"format": "S16LE", "rate": 44100, "channels": 1},
+            {"format": "S24LE", "rate": 96000, "channels": 2},
+        ])
+        pactl_output = """Sink #1019
+	State: SUSPENDED
+	Name: bluez_output.24_B2_31_96_68_50.1
+	Description: REDMI Buds 8 Pro
+	Sample Specification: s16le 2ch 48000Hz
+	Properties:
+		api.bluez5.address = "24:B2:31:96:68:50"
+		api.bluez5.codec = "aac"
+		api.bluez5.profile = "a2dp-sink"
+		media.class = "Audio/Sink"
+		node.name = "bluez_output.24_B2_31_96_68_50.1"
+	Ports:
+"""
+        with (
+            patch("mibuds_probe.audio.shutil.which", side_effect=self._which_pactl),
+            patch(
+                "mibuds_probe.audio.subprocess.check_output",
+                side_effect=self._fake_check_output(payload, pactl_output),
+            ),
+        ):
+            probe = probe_audio_info("24:B2:31:96:68:50")
+        self.assertIsNotNone(probe.info)
+        self.assertEqual(probe.info.sample_rate, 48000)
+        self.assertEqual(probe.info.channels, 2)
+        self.assertEqual(probe.info.format, "S16LE")
+
+    def test_falls_back_to_pactl_when_pw_dump_unavailable(self) -> None:
+        pactl_output = """Sink #1607
+	State: SUSPENDED
+	Name: bluez_output.24_B2_31_96_68_50.1
+	Description: REDMI Buds 8 Pro
+	Sample Specification: s16le 1ch 16000Hz
+	Properties:
+		api.bluez5.address = "24:B2:31:96:68:50"
+		api.bluez5.codec = "msbc"
+		api.bluez5.profile = "headset-head-unit"
+		media.class = "Audio/Sink"
+		node.name = "bluez_output.24_B2_31_96_68_50.1"
+	Ports:
+"""
+        with (
+            patch("mibuds_probe.audio.shutil.which", side_effect=self._which_pactl),
+            patch(
+                "mibuds_probe.audio.subprocess.check_output",
+                side_effect=self._fake_check_output(None, pactl_output),
+            ),
+        ):
+            probe = probe_audio_info("24:b2:31:96:68:50")
+        self.assertIsNotNone(probe.info)
+        self.assertEqual(probe.info.codec, "MSBC")
+        self.assertEqual(probe.info.profile, "headset-head-unit")
+        self.assertEqual(probe.info.sample_rate, 16000)
+        self.assertEqual(probe.info.channels, 1)
+        self.assertEqual(probe.info.format, "S16LE")
+        self.assertEqual(probe.diagnostic, "")
+
+    def test_diagnostic_reports_both_backends_when_nothing_matches(self) -> None:
+        with (
+            patch("mibuds_probe.audio.shutil.which", side_effect=self._which_none),
+            patch(
+                "mibuds_probe.audio.subprocess.check_output",
+                side_effect=self._fake_check_output(None),
+            ),
+        ):
+            probe = probe_audio_info("24:B2:31:96:68:50")
+        self.assertIsNone(probe.info)
+        self.assertIn("pw-dump is not installed", probe.diagnostic)
+        self.assertIn("pactl is not installed", probe.diagnostic)
+
+    def test_diagnostic_reports_no_matching_sink(self) -> None:
+        with (
+            patch("mibuds_probe.audio.shutil.which", side_effect=self._which_pactl),
+            patch(
+                "mibuds_probe.audio.subprocess.check_output",
+                side_effect=self._fake_check_output("[]"),
+            ),
+        ):
+            probe = probe_audio_info("24:B2:31:96:68:50")
+        self.assertIsNone(probe.info)
+        self.assertIn("no matching Bluetooth audio sink", probe.diagnostic)
 
 
 
