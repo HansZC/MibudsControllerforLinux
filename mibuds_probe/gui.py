@@ -31,9 +31,15 @@ from .protocol import (
     ANC_LEVEL_COUNT,
     ANC_LEVEL_MAX,
     ConfigId,
+    FindDeviceSide,
     RcspAncModes,
     encode_anc_level,
+    encode_find_device,
+    encode_gesture_assignment,
+    encode_noise_cycle,
     parse_anc_level,
+    parse_gesture_assignments,
+    parse_noise_cycle,
 )
 from .settings import Settings
 
@@ -52,6 +58,50 @@ SPATIAL_SCENES = (
     ("Game", 4),
     ("Audiobook", 5),
 )
+GESTURE_TYPES = (
+    ("Single tap", 4),
+    ("Double tap", 1),
+    ("Triple tap", 2),
+    ("Long press", 3),
+    ("Swipe", 5),
+)
+GESTURE_ACTIONS = (
+    ("No action", 8),
+    ("Play / pause", 1),
+    ("Previous track", 2),
+    ("Next track", 3),
+    ("Volume up", 4),
+    ("Volume down", 5),
+    ("Noise control cycle", 6),
+)
+SWIPE_ACTIONS = (
+    ("Volume control", 11),
+    ("No action", 8),
+)
+NOISE_CYCLE_MODES = (
+    ("Off", 0),
+    ("Noise cancelling", 1),
+    ("Transparency", 2),
+)
+GESTURE_CONFIG_ORDER = (4, 1, 2, 3, 5)
+
+
+def _gesture_actions_for(gesture_type: int) -> tuple[tuple[str, int], ...]:
+    return SWIPE_ACTIONS if gesture_type == 5 else GESTURE_ACTIONS
+
+
+def _gesture_config_value(assignments: dict[int, tuple[int, int]]) -> bytes:
+    order = [gesture_type for gesture_type in GESTURE_CONFIG_ORDER if gesture_type in assignments]
+    order.extend(sorted(t for t in assignments if t not in GESTURE_CONFIG_ORDER))
+    return b"".join(
+        bytes((gesture_type, assignments[gesture_type][0] & 0xFF, assignments[gesture_type][1] & 0xFF))
+        for gesture_type in order
+    )
+POLL_TIMEOUT_SECONDS = 2.5
+BLUEZ_WATCHDOG_INTERVAL_SECONDS = 5
+BLUEZ_WATCHDOG_FAILURE_THRESHOLD = 2
+FIND_AUTO_STOP_SECONDS = 30
+FIND_AUTO_STOP_RETRY_SECONDS = 1
 
 
 def _config_hex(configs: object, key: str) -> str:
@@ -77,6 +127,15 @@ class DemoSession:
 
     def __init__(self) -> None:
         self._anc_strength = 0
+        self.find_ringing_side: int | None = None
+        self._gesture_assignments: dict[int, tuple[int, int]] = {
+            4: (8, 8),
+            1: (1, 1),
+            2: (3, 3),
+            3: (6, 6),
+            5: (11, 11),
+        }
+        self._noise_cycle_masks = {"left": 0b110, "right": 0b110}
         self.state = {
             "errors": [],
             "device_info": {
@@ -92,6 +151,14 @@ class DemoSession:
             },
             "run_info": {"anc_mode": int(RcspAncModes.OFF)},
             "configs": {
+                "0x02": {
+                    "reported_id": int(ConfigId.GESTURES),
+                    "value": _gesture_config_value(self._gesture_assignments).hex(),
+                },
+                "0x0A": {
+                    "reported_id": int(ConfigId.NOISE_CYCLE),
+                    "value": bytes((self._noise_cycle_masks["left"], self._noise_cycle_masks["right"])).hex(),
+                },
                 "0x0B": {"reported_id": 0x0B, "value": "0000"},
                 "0x1D": {"reported_id": 0x1D, "value": "00"},
                 "0x1E": {"reported_id": 0x1E, "value": "00"},
@@ -105,7 +172,7 @@ class DemoSession:
     def authenticate(self) -> str:
         return "demo"
 
-    def read_state(self) -> dict[str, object]:
+    def read_state(self, timeout: float | None = None) -> dict[str, object]:
         return copy.deepcopy(self.state)
 
     def read_run_info(self, timeout: float | None = None) -> dict[str, object]:
@@ -159,6 +226,37 @@ class DemoSession:
     def set_low_latency(self, enabled: bool) -> int:
         return self.set_config(0x2F, bytes((1 if enabled else 0,)))
 
+    def set_find_device(self, ringing: bool, side: int) -> int:
+        encoded = encode_find_device(ringing, side)
+        self.find_ringing_side = side if ringing else None
+        return self.set_config(int(ConfigId.FIND_DEVICE), encoded)
+
+    def set_gesture(self, gesture_type: int, side: str, action: int) -> int:
+        encode_gesture_assignment(gesture_type, side, action)
+        left, right = self._gesture_assignments.get(gesture_type, (8, 8))
+        if side == "left":
+            left = action
+        else:
+            right = action
+        self._gesture_assignments[gesture_type] = (left, right)
+        self.state["configs"][f"0x{int(ConfigId.GESTURES):02X}"] = {
+            "reported_id": int(ConfigId.GESTURES),
+            "value": _gesture_config_value(self._gesture_assignments).hex(),
+        }
+        return 0
+
+    def set_noise_cycle(self, side: str, mask: int) -> int:
+        encode_noise_cycle(side, mask)
+        self._noise_cycle_masks[side] = mask
+        self.state["configs"][f"0x{int(ConfigId.NOISE_CYCLE):02X}"] = {
+            "reported_id": int(ConfigId.NOISE_CYCLE),
+            "value": bytes((
+                self._noise_cycle_masks["left"],
+                self._noise_cycle_masks["right"],
+            )).hex(),
+        }
+        return 0
+
     def close(self) -> None:
         return None
 
@@ -184,6 +282,9 @@ class ControllerWindow(Adw.ApplicationWindow):
         self.busy = False
         self._session_lost = False
         self._empty_poll_count = 0
+        self._bluez_disconnect_count = 0
+        self._bluez_watchdog_timer_id = 0
+        self._bluez_watchdog_checking = False
         self.syncing = False
         self.low_latency = False
         self._log_lines = 0
@@ -200,6 +301,11 @@ class ControllerWindow(Adw.ApplicationWindow):
         self._anc_level_remembered = 0
         self._anc_level_timer_id = 0
         self._pending_anc_level: int | None = None
+        self._find_ringing_side: int | None = None
+        self._find_timer_id = 0
+        self._find_dialog: Adw.AlertDialog | None = None
+        self.find_buttons: dict[int, Gtk.Button] = {}
+        self.find_stop_button: Gtk.Button | None = None
         self._language_choices: list[tuple[str, str]] = []
         self.spatial_row: Adw.ActionRow | None = None
         self.spatial_dialog: Adw.Dialog | None = None
@@ -213,6 +319,15 @@ class ControllerWindow(Adw.ApplicationWindow):
         self._spatial_scene_supported = False
         self._spatial_state = False
         self._spatial_audio_mode = 0
+        self.gesture_row: Adw.ActionRow | None = None
+        self.gesture_group: Adw.PreferencesGroup | None = None
+        self.gesture_dialog: Adw.Dialog | None = None
+        self._gesture_rows: dict[tuple[str, int], Adw.ComboRow] = {}
+        self._noise_cycle_checks: dict[tuple[str, int], Gtk.CheckButton] = {}
+        self._gestures_supported = False
+        self._noise_cycle_supported = False
+        self._gesture_assignments: dict[int, tuple[int, int]] = {}
+        self._noise_cycle_masks: tuple[int, int] | None = None
 
         self.set_title(t("MiBuds Controller"))
         self.set_default_size(980, 720)
@@ -258,6 +373,7 @@ class ControllerWindow(Adw.ApplicationWindow):
         else:
             self.refresh_devices()
         self._schedule_polling()
+        self._start_bluez_watchdog()
         self._start_http_server()
 
     def _install_css(self) -> None:
@@ -424,6 +540,49 @@ class ControllerWindow(Adw.ApplicationWindow):
         self.anc_level_row.add_suffix(self.anc_level_scale)
         noise_group.add(self.anc_level_row)
         page.add(noise_group)
+
+        gestures_group = Adw.PreferencesGroup(title=t("Touch gestures"))
+        self.gesture_row = Adw.ActionRow(
+            title=t("Touch gestures"),
+            subtitle=t("Customize left and right earbud gestures."),
+        )
+        self.gesture_row.set_activatable(True)
+        self.gesture_row.set_sensitive(False)
+        self.gesture_row.add_suffix(Gtk.Image.new_from_icon_name("go-next-symbolic"))
+        self.gesture_row.connect("activated", self._open_gesture_dialog)
+        gestures_group.add(self.gesture_row)
+        self.gesture_group = gestures_group
+        page.add(gestures_group)
+
+        find_group = Adw.PreferencesGroup(
+            title=t("Find earbuds"),
+            description=t("Ring one or both earbuds with their built-in locator tone. The tone is very loud, so remove the earbuds from your ears first."),
+        )
+        find_row = Adw.ActionRow(
+            title=t("Ring earbuds"),
+            subtitle=t("Choose which side to ring. Press Stop ringing to silence them."),
+        )
+        find_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        find_linked = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        find_linked.add_css_class("linked")
+        for side, label in (
+            (int(FindDeviceSide.LEFT), t("Find left")),
+            (int(FindDeviceSide.RIGHT), t("Find right")),
+            (int(FindDeviceSide.BOTH), t("Find both")),
+        ):
+            button = Gtk.Button(label=label)
+            button.set_sensitive(False)
+            button.connect("clicked", lambda _widget, value=side: self._on_find_clicked(value))
+            find_linked.append(button)
+            self.find_buttons[side] = button
+        self.find_stop_button = Gtk.Button(label=t("Stop ringing"))
+        self.find_stop_button.set_sensitive(False)
+        self.find_stop_button.connect("clicked", self._on_find_stop_clicked)
+        find_actions.append(find_linked)
+        find_actions.append(self.find_stop_button)
+        find_row.add_suffix(find_actions)
+        find_group.add(find_row)
+        page.add(find_group)
 
         info_group = Adw.PreferencesGroup(title=t("Device information"))
         self.firmware_row = Adw.ActionRow(title=t("Firmware version"), subtitle="--")
@@ -1125,6 +1284,15 @@ class ControllerWindow(Adw.ApplicationWindow):
     def _after_connect(self, result: tuple[Device, int, RcspClient, dict[str, object]]) -> None:
         self._session_lost = False
         self._empty_poll_count = 0
+        self._bluez_disconnect_count = 0
+        if self._find_ringing_side is not None:
+            # Reconnected while the earbuds may still be ringing from
+            # before the disconnect: restart the auto-stop countdown so
+            # Stop stays available and the tone cannot run forever.
+            self._cancel_find_timer()
+            self._find_timer_id = GLib.timeout_add_seconds(
+                FIND_AUTO_STOP_SECONDS, self._on_find_timeout
+            )
         self._cancel_retry()
         self.device, self.channel, self.client, self.last_state = result
         self.settings.set_last_device_address(self.device.address)
@@ -1140,7 +1308,13 @@ class ControllerWindow(Adw.ApplicationWindow):
         if self.closing:
             return False
         self._append_log(f"SESSION interrupted: {reason}")
-        self._session_lost = True
+        # Only a worker already in flight needs _worker_done to start
+        # recovery later; when idle, _schedule_reconnect below owns it
+        # and the flag must stay clear or it would discard the retry
+        # worker's successful reconnect as stale (leaking its session).
+        self._session_lost = self.busy
+        self._bluez_disconnect_count = 0
+        self._cancel_find_timer()
         if self.client is not None:
             self.client.close()
         self.client = None
@@ -1158,6 +1332,7 @@ class ControllerWindow(Adw.ApplicationWindow):
         if self.retry_pending or self.busy:
             return
         self.retry_pending = True
+        self._session_lost = False
         self.retry_attempt += 1
         delay = min(30, 2 ** min(self.retry_attempt, 5))
         self._show_banner(t("Connection lost: {reason}; retrying in {delay} seconds (attempt {attempt}).", reason=reason, delay=delay, attempt=self.retry_attempt))
@@ -1200,6 +1375,8 @@ class ControllerWindow(Adw.ApplicationWindow):
 
     def _after_disconnect(self) -> None:
         self._cancel_anc_level_timer()
+        self._cancel_find_timer()
+        self._bluez_disconnect_count = 0
         self.client = None
         self.device = None
         self.channel = None
@@ -1420,6 +1597,309 @@ class ControllerWindow(Adw.ApplicationWindow):
             # keep the session; the next poll reconciles.
             entry = {"reported_id": config_id, "value": value.hex()}
         return self._merged_state(configs={key: entry})
+
+    def _on_find_clicked(self, side: int) -> None:
+        if self.client is None or self.busy or self._find_ringing_side is not None:
+            return
+        self._show_find_confirm(side)
+
+    def _show_find_confirm(self, side: int) -> None:
+        dialog = Adw.AlertDialog(
+            heading=t("Ring earbuds?"),
+            body=t("The locator tone is very loud. Remove the earbuds from your ears first to avoid hearing damage. Continue?"),
+        )
+        dialog.add_response("cancel", t("Cancel"))
+        dialog.add_response("ring", t("Ring now"))
+        dialog.set_response_appearance("ring", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.set_default_response("cancel")
+        dialog.set_close_response("cancel")
+        dialog.connect("response", self._on_find_dialog_response, side)
+        self._find_dialog = dialog
+        dialog.present(self)
+
+    def _on_find_dialog_response(self, _dialog, response: str, side: int) -> None:
+        self._find_dialog = None
+        if response != "ring":
+            return
+        self._start_find(side)
+
+    def _start_find(self, side: int) -> None:
+        if self.client is None or self.busy or self._find_ringing_side is not None:
+            return
+        self._run_worker(
+            t("Ringing earbuds"),
+            lambda: self._write_find_start(side),
+            lambda _result: self._after_find_start(side),
+            self._on_write_failed,
+        )
+
+    def _write_find_start(self, side: int) -> None:
+        assert self.client is not None
+        self.client.set_find_device(True, side)
+
+    def _after_find_start(self, side: int) -> None:
+        if self.client is None or self.closing:
+            return
+        self._cancel_find_timer()
+        self._find_ringing_side = side
+        self._find_timer_id = GLib.timeout_add_seconds(FIND_AUTO_STOP_SECONDS, self._on_find_timeout)
+        self._update_find_controls()
+
+    def _on_find_stop_clicked(self, _button) -> None:
+        if self.client is None or self.busy or self._find_ringing_side is None:
+            return
+        self._stop_find()
+
+    def _stop_find(self, auto: bool = False) -> None:
+        side = self._find_ringing_side
+        if side is None:
+            return
+        if self.client is None or self.closing:
+            self._reset_find_state()
+            self._update_find_controls()
+            return
+        if self.busy:
+            if auto:
+                self._find_timer_id = GLib.timeout_add_seconds(FIND_AUTO_STOP_RETRY_SECONDS, self._on_find_timeout)
+            return
+        self._cancel_find_timer()
+        self._run_worker(
+            t("Stopping ringing"),
+            lambda: self._write_find_stop(side),
+            lambda _result: self._after_find_stop(side),
+            self._on_find_stop_failed,
+        )
+
+    def _write_find_stop(self, side: int) -> None:
+        assert self.client is not None
+        self.client.set_find_device(False, side)
+
+    def _after_find_stop(self, side: int) -> None:
+        if self._find_ringing_side == side:
+            self._find_ringing_side = None
+        self._update_find_controls()
+
+    def _on_find_stop_failed(self, error: BaseException) -> None:
+        self._find_ringing_side = None
+        self._on_write_failed(error)
+
+    def _on_find_timeout(self) -> bool:
+        self._find_timer_id = 0
+        if self._find_ringing_side is None:
+            return False
+        if self.busy:
+            self._find_timer_id = GLib.timeout_add_seconds(FIND_AUTO_STOP_RETRY_SECONDS, self._on_find_timeout)
+            return False
+        self._stop_find(auto=True)
+        return False
+
+    def _cancel_find_timer(self) -> None:
+        if self._find_timer_id:
+            GLib.source_remove(self._find_timer_id)
+            self._find_timer_id = 0
+
+    def _reset_find_state(self) -> None:
+        self._cancel_find_timer()
+        self._find_ringing_side = None
+
+    def _update_find_controls(self) -> None:
+        control_sensitive = self.client is not None and not self.busy
+        ringing = self._find_ringing_side is not None
+        for button in self.find_buttons.values():
+            button.set_sensitive(control_sensitive and not ringing)
+        if self.find_stop_button is not None:
+            self.find_stop_button.set_sensitive(control_sensitive and ringing)
+
+    def _open_gesture_dialog(self, _row=None) -> None:
+        if self.gesture_dialog is None:
+            self._build_gesture_dialog()
+        assert self.gesture_dialog is not None
+        self._update_gesture_dialog(self.last_state)
+        self.gesture_dialog.present(self)
+
+    def _build_gesture_dialog(self) -> None:
+        dialog = Adw.Dialog()
+        dialog.set_title(t("Touch gestures"))
+        dialog.set_content_width(440)
+        dialog.set_content_height(640)
+        toolbar = Adw.ToolbarView()
+        header = Adw.HeaderBar()
+        header.set_title_widget(Adw.WindowTitle(title=t("Touch gestures")))
+        toolbar.add_top_bar(header)
+        page = Adw.PreferencesPage()
+        for side, title_key in (("left", "Left earbud"), ("right", "Right earbud")):
+            group = Adw.PreferencesGroup(title=t(title_key))
+            for label_key, gesture_type in GESTURE_TYPES:
+                row = Adw.ComboRow(title=t(label_key))
+                actions = _gesture_actions_for(gesture_type)
+                row.set_model(Gtk.StringList.new([t(label) for label, _value in actions]))
+                row.connect("notify::selected", self._on_gesture_changed, side, gesture_type)
+                group.add(row)
+                self._gesture_rows[(side, gesture_type)] = row
+            page.add(group)
+        noise_group = Adw.PreferencesGroup(
+            title=t("Long-press noise cycle"),
+            description=t("Choose at least two noise control modes for each earbud."),
+        )
+        for side, title_key in (("left", "Left"), ("right", "Right")):
+            row = Adw.ActionRow(title=t(title_key))
+            choices = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            for label_key, bit in NOISE_CYCLE_MODES:
+                check = Gtk.CheckButton(label=t(label_key))
+                check.connect("toggled", self._on_noise_cycle_toggled, side, bit)
+                choices.append(check)
+                self._noise_cycle_checks[(side, bit)] = check
+            row.add_suffix(choices)
+            noise_group.add(row)
+        page.add(noise_group)
+        toolbar.set_content(page)
+        dialog.set_child(toolbar)
+        self.gesture_dialog = dialog
+
+    def _update_gesture_dialog(self, state: dict[str, object]) -> None:
+        was_syncing = self.syncing
+        self.syncing = True
+        try:
+            configs = state.get("configs", {}) if isinstance(state, dict) else {}
+            gesture_hex = _config_hex(configs, "0x02")
+            parsed: dict[int, tuple[int, int]] | None = None
+            if gesture_hex:
+                try:
+                    parsed = parse_gesture_assignments(bytes.fromhex(gesture_hex))
+                except ValueError:
+                    parsed = None
+            noise_hex = _config_hex(configs, "0x0A")
+            noise_masks: tuple[int, int] | None = None
+            if noise_hex:
+                try:
+                    noise_masks = parse_noise_cycle(bytes.fromhex(noise_hex))
+                except ValueError:
+                    noise_masks = None
+            connected = self.client is not None
+            busy = self.busy
+            gestures_supported = parsed is not None
+            noise_supported = noise_masks is not None
+            self._gestures_supported = gestures_supported
+            self._noise_cycle_supported = noise_supported
+            self._gesture_assignments = dict(parsed) if parsed is not None else {}
+            self._noise_cycle_masks = noise_masks
+            if self.gesture_row is not None:
+                self.gesture_row.set_sensitive(connected and not busy and gestures_supported)
+                if connected and not gestures_supported:
+                    self.gesture_row.set_subtitle(t("Not supported by this device"))
+                else:
+                    self.gesture_row.set_subtitle(t("Customize left and right earbud gestures."))
+            controls_sensitive = connected and not busy and gestures_supported
+            for (side, gesture_type), row in self._gesture_rows.items():
+                actions = _gesture_actions_for(gesture_type)
+                values = [value for _label, value in actions]
+                current = None
+                if parsed is not None and gesture_type in parsed:
+                    current = parsed[gesture_type][0 if side == "left" else 1]
+                if current in values:
+                    row.set_selected(values.index(current))
+                    row.set_subtitle("")
+                else:
+                    row.set_selected(Gtk.INVALID_LIST_POSITION)
+                    if not connected:
+                        row.set_subtitle("")
+                    elif not gestures_supported:
+                        row.set_subtitle(t("Not supported by this device"))
+                    elif current is not None:
+                        row.set_subtitle(
+                            t("Current action is not supported; choose a new action to overwrite it.")
+                        )
+                    else:
+                        row.set_subtitle("")
+                row.set_sensitive(controls_sensitive)
+            noise_sensitive = connected and not busy and gestures_supported and noise_supported
+            for (side, bit), check in self._noise_cycle_checks.items():
+                mask = noise_masks[0 if side == "left" else 1] if noise_masks is not None else 0
+                check.set_active(bool(mask & (1 << bit)))
+                check.set_sensitive(noise_sensitive)
+        finally:
+            self.syncing = was_syncing
+
+    def _restore_gesture_dialog(self) -> None:
+        if self.gesture_dialog is not None:
+            self._update_gesture_dialog(self.last_state)
+
+    def _write_gesture(self, side: str, gesture_type: int, action: int) -> dict[str, object]:
+        assert self.client is not None
+        self.client.set_gesture(gesture_type, side, action)
+        time.sleep(0.4)
+        config_id = int(ConfigId.GESTURES)
+        try:
+            entry = self.client.read_config(config_id, timeout=2.5)
+        except ProtocolError:
+            assignments = dict(self._gesture_assignments)
+            left, right = assignments.get(gesture_type, (8, 8))
+            if side == "left":
+                left = action
+            else:
+                right = action
+            assignments[gesture_type] = (left, right)
+            entry = {"reported_id": config_id, "value": _gesture_config_value(assignments).hex()}
+        return self._merged_state(configs={f"0x{config_id:02X}": entry})
+
+    def _on_gesture_changed(
+        self, row: Adw.ComboRow, _param, side: str, gesture_type: int
+    ) -> None:
+        if self.syncing:
+            return
+        if self.busy or self.client is None or not self._gestures_supported:
+            self._restore_gesture_dialog()
+            return
+        actions = _gesture_actions_for(gesture_type)
+        index = row.get_selected()
+        if not 0 <= index < len(actions):
+            self._restore_gesture_dialog()
+            return
+        action = actions[index][1]
+        self._run_worker(
+            t("Updating {name}", name=t("Touch gestures")),
+            lambda: self._write_gesture(side, gesture_type, action),
+            self._apply_state,
+            self._on_write_failed,
+        )
+
+    def _write_noise_cycle(self, side: str, mask: int) -> dict[str, object]:
+        assert self.client is not None
+        self.client.set_noise_cycle(side, mask)
+        time.sleep(0.4)
+        config_id = int(ConfigId.NOISE_CYCLE)
+        try:
+            entry = self.client.read_config(config_id, timeout=2.5)
+        except ProtocolError:
+            left, right = self._noise_cycle_masks if self._noise_cycle_masks is not None else (0b110, 0b110)
+            if side == "left":
+                left = mask
+            else:
+                right = mask
+            entry = {"reported_id": config_id, "value": bytes((left, right)).hex()}
+        return self._merged_state(configs={f"0x{config_id:02X}": entry})
+
+    def _on_noise_cycle_toggled(
+        self, _check: Gtk.CheckButton, side: str, bit: int
+    ) -> None:
+        if self.syncing:
+            return
+        if self.busy or self.client is None or not self._gestures_supported:
+            self._restore_gesture_dialog()
+            return
+        mask = 0
+        for (check_side, check_bit), check in self._noise_cycle_checks.items():
+            if check_side == side and check.get_active():
+                mask |= 1 << check_bit
+        if mask.bit_count() < 2:
+            self._restore_gesture_dialog()
+            return
+        self._run_worker(
+            t("Updating {name}", name=t("Long-press noise cycle")),
+            lambda: self._write_noise_cycle(side, mask),
+            self._apply_state,
+            self._on_write_failed,
+        )
 
     def _open_spatial_dialog(self, _row=None) -> None:
         if self.spatial_dialog is None:
@@ -1842,6 +2322,7 @@ class ControllerWindow(Adw.ApplicationWindow):
                 self.low_latency_row.set_active(low_latency)
             self._update_anc_level_control(state)
             self._update_spatial_dialog(state)
+            self._update_gesture_dialog(state)
             self.channel_row.set_subtitle(str(self.channel or "--"))
             if self.tray is not None:
                 self.tray.update_details(battery_summary, anc, low_latency)
@@ -1914,6 +2395,8 @@ class ControllerWindow(Adw.ApplicationWindow):
             text = t("RCSP connected") if connected else (t("Waiting for reconnect") if self.retry_pending else t("Disconnected"))
             self.tray.update(title, text, connected)
         self._update_anc_level_control(self.last_state)
+        self._update_find_controls()
+        self._update_gesture_dialog(self.last_state)
 
     def _schedule_polling(self) -> None:
         if self._poll_timer_id:
@@ -1923,14 +2406,75 @@ class ControllerWindow(Adw.ApplicationWindow):
         if interval > 0:
             self._poll_timer_id = GLib.timeout_add_seconds(interval, self._poll_tick)
 
+    def _start_bluez_watchdog(self) -> None:
+        if self._bluez_watchdog_timer_id:
+            return
+        self._bluez_watchdog_timer_id = GLib.timeout_add_seconds(
+            BLUEZ_WATCHDOG_INTERVAL_SECONDS, self._bluez_watchdog_tick
+        )
+
+    def _bluez_watchdog_tick(self) -> bool:
+        if self.closing:
+            self._bluez_watchdog_timer_id = 0
+            return False
+        if (
+            self.demo
+            or self.client is None
+            or self.device is None
+            or self._bluez_watchdog_checking
+        ):
+            return True
+        client = self.client
+        address = self.device.address
+        self._bluez_watchdog_checking = True
+
+        def target() -> None:
+            connected: bool | None
+            try:
+                connected = self._bluez_watchdog_query(address)
+            except BaseException as exc:
+                self._log_from_worker(f"BLUEZ watchdog: query failed: {exc}")
+                connected = None
+            GLib.idle_add(self._bluez_watchdog_done, client, connected)
+
+        threading.Thread(target=target, name="mibuds-bluez-watchdog", daemon=True).start()
+        return True
+
+    @staticmethod
+    def _bluez_watchdog_query(address: str) -> bool:
+        return BlueZ().is_connected(address)
+
+    def _bluez_watchdog_done(self, client: object, connected: bool | None) -> bool:
+        self._bluez_watchdog_checking = False
+        if self.closing or self.client is not client:
+            return False
+        if connected is None:
+            self._append_log("BLUEZ watchdog: query failed; keeping current state")
+            return False
+        if connected:
+            if self._bluez_disconnect_count:
+                self._append_log(
+                    f"BLUEZ watchdog: connected again; clearing count (was {self._bluez_disconnect_count}/2)"
+                )
+                self._bluez_disconnect_count = 0
+            return False
+        self._bluez_disconnect_count += 1
+        self._append_log(
+            f"BLUEZ watchdog: disconnected ({self._bluez_disconnect_count}/2)"
+        )
+        if self._bluez_disconnect_count >= BLUEZ_WATCHDOG_FAILURE_THRESHOLD:
+            self._bluez_disconnect_count = 0
+            self._on_session_disconnected(t("Bluetooth disconnected"))
+        return False
+
     def _poll_tick(self) -> bool:
         if self.closing:
             self._poll_timer_id = 0
             return False
-        self._start_state_poll()
+        self._start_state_poll(timeout=POLL_TIMEOUT_SECONDS)
         return True
 
-    def _start_state_poll(self) -> bool:
+    def _start_state_poll(self, timeout: float | None = None) -> bool:
         if self.busy or self._polling or self.client is None or self.closing:
             return False
         client = self.client
@@ -1940,7 +2484,7 @@ class ControllerWindow(Adw.ApplicationWindow):
             state: dict[str, object] | None = None
             try:
                 with self._io_lock:
-                    state = client.read_state()
+                    state = client.read_state(timeout=timeout)
             except BaseException:
                 state = None
             GLib.idle_add(self._poll_done, client, state)
@@ -1950,7 +2494,7 @@ class ControllerWindow(Adw.ApplicationWindow):
 
     def _poll_done(self, client: object, state: dict[str, object] | None) -> bool:
         self._polling = False
-        if state is None or self.closing or self.client is not client or self.busy:
+        if state is None or self.closing or self.client is not client:
             return False
         answered = (
             "device_info" in state
@@ -1959,19 +2503,20 @@ class ControllerWindow(Adw.ApplicationWindow):
         )
         if answered:
             self._empty_poll_count = 0
-            self._apply_state(state)
+            if not self.busy:
+                self._apply_state(state)
             return False
         # Nothing at all answered this poll. That alone is not proof of a
         # dead session: the earbuds can skip a round while busy (ANC
         # switch, playback) even though system Bluetooth and audio are
         # fine. Keep the last known readings and only go offline after
-        # several consecutive fully unanswered polls; a real transport
-        # loss is reported separately by the reader thread.
+        # consecutive fully unanswered polls; the BlueZ watchdog and the
+        # reader thread report a real transport loss separately.
         self._empty_poll_count += 1
         self._append_log(
-            f"POLL no response ({self._empty_poll_count}/3); keeping last known state"
+            f"POLL no response ({self._empty_poll_count}/2); keeping last known state"
         )
-        if self._empty_poll_count >= 3:
+        if self._empty_poll_count >= 2:
             self._empty_poll_count = 0
             self._on_session_disconnected(t("Earbuds stopped responding"))
         return False
@@ -2208,6 +2753,14 @@ class ControllerWindow(Adw.ApplicationWindow):
                 # earlier because the worker was busy, so start it now
                 # that busy is released.
                 self._session_lost = False
+                if error is None and isinstance(result, tuple) and len(result) == 4:
+                    # A discarded connect result still owns a live
+                    # RFCOMM session; close it or the earbuds keep
+                    # refusing the next connect with EBUSY.
+                    stale_client = result[2]
+                    close = getattr(stale_client, "close", None)
+                    if callable(close):
+                        close()
                 if error is not None:
                     self._append_log(f"ERROR {description}: {error}")
                 self._schedule_reconnect(t("Earbuds stopped responding"))
@@ -2259,9 +2812,13 @@ class ControllerWindow(Adw.ApplicationWindow):
         self.closing = True
         self._cancel_retry()
         self._cancel_anc_level_timer()
+        self._reset_find_state()
         if self._poll_timer_id:
             GLib.source_remove(self._poll_timer_id)
             self._poll_timer_id = 0
+        if self._bluez_watchdog_timer_id:
+            GLib.source_remove(self._bluez_watchdog_timer_id)
+            self._bluez_watchdog_timer_id = 0
         self._stop_http_server()
         if self.client is not None:
             self.client.close()

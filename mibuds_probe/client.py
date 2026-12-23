@@ -19,6 +19,9 @@ from .protocol import (
     auth_challenge,
     auth_challenge_response,
     encode_anc_level,
+    encode_find_device,
+    encode_gesture_assignment,
+    encode_noise_cycle,
     encode_set_anc_mode,
     encode_set_config,
     get_config,
@@ -165,8 +168,8 @@ class RcspClient:
         self._log_text(f"AUTH confirmed via {source}")
         return source
 
-    def read_device_info(self) -> dict[str, object]:
-        frame = self.request(Opcode.GET_DEVICE_INFO, get_device_info())
+    def read_device_info(self, timeout: float | None = None) -> dict[str, object]:
+        frame = self.request(Opcode.GET_DEVICE_INFO, get_device_info(), timeout=timeout)
         info: dict[str, object] = {"raw": frame.payload.hex()}
         for index, data in walk_tlv(frame.payload):
             if index == 0x01 and len(data) >= 4:
@@ -191,25 +194,25 @@ class RcspClient:
                 run_info["anc_mode"] = data[0]
         return run_info
 
-    def read_state(self) -> dict[str, object]:
+    def read_state(self, timeout: float | None = None) -> dict[str, object]:
         result: dict[str, object] = {"errors": []}
         errors = result["errors"]
         assert isinstance(errors, list)
 
         try:
-            result["device_info"] = self.read_device_info()
+            result["device_info"] = self.read_device_info(timeout=timeout)
         except ProtocolError as exc:
             errors.append(f"GET_DEVICE_INFO: {exc}")
 
         try:
-            result["run_info"] = self.read_run_info()
+            result["run_info"] = self.read_run_info(timeout=timeout)
         except ProtocolError as exc:
             errors.append(f"GET_RUN_INFO: {exc}")
 
         configs: dict[str, object] = {}
         for config_id in READ_ONLY_CONFIG_IDS:
             try:
-                configs[f"0x{int(config_id):02X}"] = self.read_config(int(config_id))
+                configs[f"0x{int(config_id):02X}"] = self.read_config(int(config_id), timeout=timeout)
             except ProtocolError as exc:
                 errors.append(f"GET_CONFIG 0x{int(config_id):02X}: {exc}")
         result["configs"] = configs
@@ -226,6 +229,21 @@ class RcspClient:
 
     def set_low_latency(self, enabled: bool) -> int:
         return self.set_config(int(ConfigId.LOW_LATENCY), bytes((1 if enabled else 0,)))
+
+    def set_find_device(self, ringing: bool, side: int) -> int:
+        value = encode_find_device(ringing, side)
+        self._log_text(f"FIND start side={int(side)}" if ringing else "FIND stop")
+        return self.set_config(int(ConfigId.FIND_DEVICE), value)
+
+    def set_gesture(self, gesture_type: int, side: str, action: int) -> int:
+        value = encode_gesture_assignment(gesture_type, side, action)
+        self._log_text(f"GESTURE type={int(gesture_type)} side={side} action={int(action)}")
+        return self.set_config(int(ConfigId.GESTURES), value)
+
+    def set_noise_cycle(self, side: str, mask: int) -> int:
+        value = encode_noise_cycle(side, mask)
+        self._log_text(f"NOISE CYCLE side={side} mask={int(mask)}")
+        return self.set_config(int(ConfigId.NOISE_CYCLE), value)
 
     def read_config(self, config_id: int, timeout: float | None = None) -> dict[str, object]:
         frame = self.request(Opcode.GET_CONFIG, get_config(int(config_id)), timeout=timeout)

@@ -10,15 +10,22 @@ from mibuds_probe.protocol import (
     ANC_LEVEL_COUNT,
     ANC_LEVEL_MAX,
     ConfigId,
+    FindDeviceSide,
     Frame,
     FrameParser,
     MessageType,
     Opcode,
+    READ_ONLY_CONFIG_IDS,
     RcspAncModes,
     SaferPlus,
     encode_anc_level,
+    encode_find_device,
+    encode_gesture_assignment,
+    encode_noise_cycle,
     get_device_info,
     parse_anc_level,
+    parse_gesture_assignments,
+    parse_noise_cycle,
 )
 
 
@@ -119,6 +126,69 @@ class ProtocolTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             encode_anc_level(3, 0)
 
+    def test_find_device_codec(self) -> None:
+        self.assertEqual(int(ConfigId.FIND_DEVICE), 0x09)
+        self.assertEqual(encode_find_device(True, int(FindDeviceSide.LEFT)), b"\x01\x01")
+        self.assertEqual(encode_find_device(True, int(FindDeviceSide.RIGHT)), b"\x01\x02")
+        self.assertEqual(encode_find_device(True, int(FindDeviceSide.BOTH)), b"\x01\x03")
+        self.assertEqual(encode_find_device(False, int(FindDeviceSide.LEFT)), b"\x00\x01")
+        self.assertEqual(encode_find_device(False, int(FindDeviceSide.RIGHT)), b"\x00\x02")
+        self.assertEqual(encode_find_device(False, int(FindDeviceSide.BOTH)), b"\x00\x03")
+        with self.assertRaises(ValueError):
+            encode_find_device(True, 0)
+        with self.assertRaises(ValueError):
+            encode_find_device(False, 4)
+
+    def test_gesture_config_ids(self) -> None:
+        self.assertEqual(int(ConfigId.GESTURES), 0x02)
+        self.assertEqual(int(ConfigId.NOISE_CYCLE), 0x0A)
+        self.assertIn(ConfigId.GESTURES, READ_ONLY_CONFIG_IDS)
+        self.assertIn(ConfigId.NOISE_CYCLE, READ_ONLY_CONFIG_IDS)
+
+    def test_gesture_assignment_codec(self) -> None:
+        self.assertEqual(encode_gesture_assignment(4, "left", 8), b"\x04\x08\xff")
+        self.assertEqual(encode_gesture_assignment(4, "right", 1), b"\x04\xff\x01")
+        self.assertEqual(encode_gesture_assignment(5, "left", 11), b"\x05\x0b\xff")
+        self.assertEqual(encode_gesture_assignment(5, "right", 8), b"\x05\xff\x08")
+        with self.assertRaises(ValueError):
+            encode_gesture_assignment(9, "left", 8)
+        with self.assertRaises(ValueError):
+            encode_gesture_assignment(4, "both", 8)
+        with self.assertRaises(ValueError):
+            encode_gesture_assignment(4, "left", 11)
+        with self.assertRaises(ValueError):
+            encode_gesture_assignment(5, "left", 1)
+
+    def test_parse_gesture_assignments(self) -> None:
+        value = b"\x04\x08\x08\x01\x01\x01\x02\x03\x03\x03\x06\x06\x05\x0b\x0b"
+        self.assertEqual(
+            parse_gesture_assignments(value),
+            {4: (8, 8), 1: (1, 1), 2: (3, 3), 3: (6, 6), 5: (11, 11)},
+        )
+        self.assertEqual(parse_gesture_assignments(b"\x04\x08\xff"), {4: (8, 0xFF)})
+        with self.assertRaises(ValueError):
+            parse_gesture_assignments(b"")
+        with self.assertRaises(ValueError):
+            parse_gesture_assignments(b"\x04\x08")
+        with self.assertRaises(ValueError):
+            parse_gesture_assignments(b"\x04\x08\x08\x04\x01\x01")
+
+    def test_noise_cycle_codec(self) -> None:
+        self.assertEqual(encode_noise_cycle("left", 0b110), b"\x06\xff")
+        self.assertEqual(encode_noise_cycle("right", 0b111), b"\xff\x07")
+        self.assertEqual(parse_noise_cycle(b"\x06\x06"), (6, 6))
+        self.assertEqual(parse_noise_cycle(b"\x06\x06\x00"), (6, 6))
+        with self.assertRaises(ValueError):
+            parse_noise_cycle(b"\x06")
+        with self.assertRaises(ValueError):
+            encode_noise_cycle("left", 0b100)
+        with self.assertRaises(ValueError):
+            encode_noise_cycle("left", 0b000)
+        with self.assertRaises(ValueError):
+            encode_noise_cycle("left", 0b1000)
+        with self.assertRaises(ValueError):
+            encode_noise_cycle("both", 0b110)
+
     def test_safer_response_is_deterministic_and_sized(self) -> None:
         challenge = bytes(range(16))
         first = SaferPlus().compute_challenge_response(challenge)
@@ -170,8 +240,48 @@ class ClientTests(unittest.TestCase):
             level = transport.wait_for_frame()
             self.assertEqual(level.opcode, Opcode.SET_CONFIG)
             self.assertEqual(level.payload, b"\x04\x00\x0b\x01\x09")
+
+            self.assertEqual(client.set_find_device(True, int(FindDeviceSide.RIGHT)), 3)
+            find_start = transport.wait_for_frame()
+            self.assertEqual(find_start.opcode, Opcode.SET_CONFIG)
+            self.assertEqual(find_start.payload, b"\x04\x00\x09\x01\x02")
+
+            self.assertEqual(client.set_find_device(False, int(FindDeviceSide.RIGHT)), 4)
+            find_stop = transport.wait_for_frame()
+            self.assertEqual(find_stop.opcode, Opcode.SET_CONFIG)
+            self.assertEqual(find_stop.payload, b"\x04\x00\x09\x00\x02")
         finally:
             client.close()
+
+    def test_find_device_logs_protocol_markers(self) -> None:
+        logs: list[str] = []
+        transport = FakeTransport()
+        client = RcspClient(transport, logger=logs.append)
+        try:
+            client.set_find_device(True, int(FindDeviceSide.BOTH))
+            client.set_find_device(False, int(FindDeviceSide.BOTH))
+        finally:
+            client.close()
+        self.assertIn("FIND start side=3", logs)
+        self.assertIn("FIND stop", logs)
+
+    def test_gesture_and_noise_cycle_methods(self) -> None:
+        logs: list[str] = []
+        transport = FakeTransport()
+        client = RcspClient(transport, logger=logs.append)
+        try:
+            self.assertEqual(client.set_gesture(1, "left", 1), 0)
+            gesture = transport.wait_for_frame()
+            self.assertEqual(gesture.opcode, Opcode.SET_CONFIG)
+            self.assertEqual(gesture.payload, b"\x05\x00\x02\x01\x01\xff")
+            self.assertEqual(client.set_noise_cycle("right", 0b111), 1)
+            noise_cycle = transport.wait_for_frame()
+            self.assertEqual(noise_cycle.opcode, Opcode.SET_CONFIG)
+            self.assertEqual(noise_cycle.payload, b"\x04\x00\x0a\xff\x07")
+        finally:
+            client.close()
+        self.assertIn("GESTURE type=1 side=left action=1", logs)
+        self.assertIn("NOISE CYCLE side=right mask=7", logs)
 
     def test_read_state_reads_adaptive_anc_config(self) -> None:
         transport = FakeTransport()

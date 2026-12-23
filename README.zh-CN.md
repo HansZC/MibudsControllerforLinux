@@ -4,9 +4,17 @@
 
 MiBudsController Linux 是一个使用 Python、GTK 4 和 libadwaita 开发的 Linux 桌面应用。项目参考了 [FallenLeeee/MiBudsController](https://github.com/FallenLeeee/MiBudsController) 的 Windows 实现，并参考 [OpenFreebuds](https://github.com/melianmiko/OpenFreebuds) 的桌面托盘控制理念：动态托盘图标、电量显示、降噪快捷设置、后台刷新、低电量通知和本地 HTTP 控制接口。
 
-当前版本：**0.3.3**
+当前版本：**0.3.4**
 
 English: [README.md](README.md)
+
+## 0.3.4 更新亮点
+
+- **触控手势自定义**：可分别自定义左右耳的单击、双击、三击、长按和滑动动作（RCSP 配置 `0x0002`），并选择长按循环切换的降噪模式（配置 `0x000A`，至少两种）。已在 Redmi Buds 8 Pro 固件 1.3.8.3 上验证。
+- **查找耳机**：使用耳机自带响铃（配置 `0x0009`）查找左耳、右耳或双耳，响铃前有听力安全确认，可手动停止，30 秒自动停止。
+- **断连检测更快**：BlueZ 看门狗每 5 秒检查系统蓝牙连接状态，断连后约 10 秒内提示，不再长时间显示旧电量；查询出错不会误判离线，轮询兜底改为连续 2 轮完全无应答才离线。
+- **自动重连修复**：自动重试期间重新连接耳机时，成功的重连曾被误判为过期结果丢弃并泄漏 RFCOMM 会话，之后每次连接都报 `Errno 16`（设备或资源忙）且所有选项变灰。已修复。
+- 包含 0.3.3 的全部功能：托盘电量图标、手动降噪强度滑杆和蓝牙音频检测修复。
 
 ## 0.3.3 更新亮点
 
@@ -43,6 +51,9 @@ English: [README.md](README.md)
 - Redmi Buds 8 Pro 手动降噪强度滑杆（20 档，由轻到深）
 - 低延迟模式开关
 - 通过 RCSP 读写的更多设备控制项：自适应降噪，以及空间音频二级菜单（沉浸声、小米 / 杜比音频模式、头部追踪、虚拟环绕、场景渲染；已在 Redmi Buds 8 Pro 上验证，仅设备支持时可用）
+- 查找耳机：使用耳机自带响铃（RCSP 配置 `0x09`）查找左耳、右耳或双耳，响铃前有听力安全确认，30 秒自动停止
+- 触控手势：自定义左右耳的单击、双击、三击、长按和滑动动作，以及长按降噪模式循环（RCSP 配置 `0x02` 与 `0x0A`）
+- 断连检测：BlueZ 看门狗每 5 秒检查系统蓝牙连接状态，断连后约 10 秒内提示，不再长时间显示旧电量
 - 自动重连与指数退避、启动时自动连接上次设备
 - 系统托盘（StatusNotifierItem + DBusMenu）：
   - 图标随当前降噪模式变化
@@ -113,10 +124,10 @@ RFCOMM 通道由设备动态决定，不硬编码。Redmi Buds 8 Pro 在测试�
 
 ### AppImage
 ```bash
-chmod +x MiBudsController-0.3.3-x86_64.AppImage
-./MiBudsController-0.3.3-x86_64.AppImage
+chmod +x MiBudsController-0.3.4-x86_64.AppImage
+./MiBudsController-0.3.4-x86_64.AppImage
 ```
-AppImage 已包含 Python、GTK 4、libadwaita 和蓝牙相关运行库，但仍需要宿主系统提供兼容的 glibc、D-Bus 和 BlueZ。当前 AppImage 在 Fedora 45 上构建；较旧的系统可能因 glibc 版本不足而无法运行。另提供实验性的 ARM64 构建 `MiBudsController-0.3.3-aarch64.AppImage`，详见[实验性 ARM64 安装包](#实验性-arm64-安装包)。
+AppImage 已包含 Python、GTK 4、libadwaita 和蓝牙相关运行库，但仍需要宿主系统提供兼容的 glibc、D-Bus 和 BlueZ。当前 AppImage 在 Fedora 45 上构建；较旧的系统可能因 glibc 版本不足而无法运行。另提供实验性的 ARM64 构建 `MiBudsController-0.3.4-aarch64.AppImage`，详见[实验性 ARM64 安装包](#实验性-arm64-安装包)。
 
 ### Fedora / RHEL 系 RPM
 RPM 带 GPG 签名。如果已获取公钥文件（`mibuds-controller-signing-key.asc`），可先导入：
@@ -125,7 +136,7 @@ sudo rpmkeys --import ./mibuds-controller-signing-key.asc
 ```
 再安装 RPM：
 ```bash
-sudo dnf install ./mibuds-controller-0.3.3-1.fc45.noarch.rpm
+sudo dnf install ./mibuds-controller-0.3.4-1.fc45.noarch.rpm
 ```
 签名公钥指纹：
 ```text
@@ -134,15 +145,15 @@ EAC41C9F4C8C63F97F98710A7CCBE5B4D4FED2BE
 
 ### Debian / Ubuntu 系 DEB
 ```bash
-sudo apt install ./mibuds-controller_0.3.3-1_amd64.deb
+sudo apt install ./mibuds-controller_0.3.4-1_amd64.deb
 ```
 
-ARM64 用户可尝试实验性的 `mibuds-controller_0.3.3-1_arm64.deb`，详见[实验性 ARM64 安装包](#实验性-arm64-安装包)。
+ARM64 用户可尝试实验性的 `mibuds-controller_0.3.4-1_arm64.deb`，详见[实验性 ARM64 安装包](#实验性-arm64-安装包)。
 
 ### Arch Linux
 直接安装预构建包：
 ```bash
-sudo pacman -U ./mibuds-controller-0.3.3-1-any.pkg.tar.zst
+sudo pacman -U ./mibuds-controller-0.3.4-1-any.pkg.tar.zst
 ```
 
 或使用仓库内的 PKGBUILD 从源码构建：
@@ -156,8 +167,8 @@ makepkg -si
 ### 实验性 ARM64 安装包
 Release 页面提供以下实验性 ARM64 构建：
 
-- `MiBudsController-0.3.3-aarch64.AppImage`
-- `mibuds-controller_0.3.3-1_arm64.deb`
+- `MiBudsController-0.3.4-aarch64.AppImage`
+- `mibuds-controller_0.3.4-1_arm64.deb`
 
 这些包是在没有实体 ARM64 Linux 设备的情况下打包的，仅在模拟环境中做了基础检查（Python、GTK 4 / libadwaita / Gio 导入与包结构），**尚未经过真实 ARM64 硬件测试**。蓝牙 / BlueZ 集成、宿主运行库兼容性、托盘行为以及对真实耳机的控制都可能与已验证的 x86_64 构建存在差异。欢迎有 ARM64 设备的用户测试并反馈问题。
 

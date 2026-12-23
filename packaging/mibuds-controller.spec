@@ -1,5 +1,5 @@
 Name:           mibuds-controller
-Version:        0.3.3
+Version:        0.3.4
 Release:        1%{?dist}
 Summary:        Linux controller for Redmi Buds 8 Pro
 
@@ -47,6 +47,16 @@ install -m 0644 packaging/mibuds-controller.svg %{buildroot}%{_datadir}/icons/hi
 %{_datadir}/icons/hicolor/scalable/apps/mibuds-controller.svg
 
 %changelog
+* Wed Dec 23 2026 MiBudsController Linux Contributors - 0.3.4-1
+- Add touch gesture customization for left/right earbuds (single, double,
+  triple, long press and swipe) with long-press noise cycle selection
+- Add find-earbuds ringing for left, right or both earbuds with a
+  hearing-safety confirmation and 30-second auto-stop
+- Detect disconnects within about 10 seconds via a BlueZ watchdog instead
+  of showing stale battery readings
+- Fix auto-reconnect discarding a successful retry and leaking the RFCOMM
+  session, which caused Errno 16 (EBUSY) with greyed-out controls
+
 * Tue Dec 22 2026 MiBudsController Linux Contributors - 0.3.3-1
 - Add a 20-step manual noise cancelling level slider for Redmi Buds 8 Pro
 - Improve Bluetooth audio probing with pactl fallback and diagnostics

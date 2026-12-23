@@ -36,6 +36,9 @@ class RcspAncModes(IntEnum):
 
 class ConfigId(IntEnum):
     AUDIO_MODE = 0x01
+    GESTURES = 0x02
+    FIND_DEVICE = 0x09
+    NOISE_CYCLE = 0x0A
     # 0x0B is [ANC mode, strength] on Redmi Buds 8 Pro: mode 0/1/2 and
     # strength 0-19 (20 manual levels, light to deep).
     ANC_LEVEL = 0x0B
@@ -49,6 +52,8 @@ class ConfigId(IntEnum):
 
 READ_ONLY_CONFIG_IDS = (
     ConfigId.AUDIO_MODE,
+    ConfigId.GESTURES,
+    ConfigId.NOISE_CYCLE,
     ConfigId.ANC_LEVEL,
     ConfigId.SPATIAL_AUDIO_SWITCH,
     ConfigId.SPATIAL_AUDIO_BITMAP,
@@ -165,6 +170,71 @@ def encode_set_config(config_id: int, values: bytes) -> bytes:
 
 ANC_LEVEL_COUNT = 20
 ANC_LEVEL_MAX = ANC_LEVEL_COUNT - 1
+
+
+class FindDeviceSide(IntEnum):
+    LEFT = 1
+    RIGHT = 2
+    BOTH = 3
+
+
+def encode_find_device(ringing: bool, side: int) -> bytes:
+    if side not in (1, 2, 3):
+        raise ValueError("Find device side must be 1 (left), 2 (right) or 3 (both)")
+    return bytes((1 if ringing else 0, side))
+
+
+GESTURE_TYPE_SINGLE = 4
+GESTURE_TYPE_DOUBLE = 1
+GESTURE_TYPE_TRIPLE = 2
+GESTURE_TYPE_LONG = 3
+GESTURE_TYPE_SWIPE = 5
+GESTURE_TYPE_VALUES = frozenset({1, 2, 3, 4, 5})
+GESTURE_ACTION_VALUES = frozenset({8, 1, 2, 3, 4, 5, 6})
+GESTURE_SWIPE_ACTION_VALUES = frozenset({8, 11})
+
+
+def parse_gesture_assignments(value: bytes) -> dict[int, tuple[int, int]]:
+    if not value or len(value) % 3:
+        raise ValueError("Gesture config must contain whole 3-byte triples")
+    assignments: dict[int, tuple[int, int]] = {}
+    for offset in range(0, len(value), 3):
+        gesture_type, left_action, right_action = value[offset : offset + 3]
+        if gesture_type in assignments:
+            raise ValueError(f"Duplicate gesture type {gesture_type}")
+        assignments[gesture_type] = (left_action, right_action)
+    return assignments
+
+
+def encode_gesture_assignment(gesture_type: int, side: str, action: int) -> bytes:
+    if gesture_type not in GESTURE_TYPE_VALUES:
+        raise ValueError(f"Invalid gesture type {gesture_type}")
+    if side not in ("left", "right"):
+        raise ValueError("Gesture side must be 'left' or 'right'")
+    allowed = GESTURE_SWIPE_ACTION_VALUES if gesture_type == GESTURE_TYPE_SWIPE else GESTURE_ACTION_VALUES
+    if action not in allowed:
+        raise ValueError(f"Invalid action {action} for gesture type {gesture_type}")
+    if side == "left":
+        return bytes((gesture_type, action, 0xFF))
+    return bytes((gesture_type, 0xFF, action))
+
+
+def encode_noise_cycle(side: str, mask: int) -> bytes:
+    if side not in ("left", "right"):
+        raise ValueError("Noise cycle side must be 'left' or 'right'")
+    if not 0 <= mask <= 0x07:
+        raise ValueError("Noise cycle mask must only contain bits 0-2")
+    if mask.bit_count() < 2:
+        raise ValueError("Noise cycle mask must select at least two modes")
+    if side == "left":
+        return bytes((mask, 0xFF))
+    return bytes((0xFF, mask))
+
+
+def parse_noise_cycle(value: bytes) -> tuple[int, int]:
+    if len(value) < 2:
+        raise ValueError("Noise cycle config must contain at least two bytes")
+    return value[0], value[1]
 
 
 def encode_anc_level(mode: int, strength: int) -> bytes:

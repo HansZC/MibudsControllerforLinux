@@ -69,6 +69,13 @@ class BlueZ:
             ))
         return sorted(devices, key=lambda device: (device.name, device.address))
 
+    def is_connected(self, address: str) -> bool:
+        normalized = address.lower()
+        for device in self.list_devices():
+            if device.address.lower() == normalized:
+                return device.connected
+        return False
+
     def get_device(self, address: str) -> Device:
         normalized = address.lower()
         for device in self.list_devices():
