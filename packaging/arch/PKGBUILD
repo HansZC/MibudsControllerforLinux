@@ -12,7 +12,7 @@ optdepends=(
     'flatpak: launch EasyEffects installed as a Flatpak'
 )
 source=("$pkgname-$pkgver.tar.gz::https://github.com/HansZC/MibudsControllerforLinux/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('3a5a5294028751043879130007591f9c321606c15ecdf972c184612eee8db88d')
+sha256sums=('8ab3af47e0bb32025830080c9d4aa39c977c73417014338600239f788b3b8329')
 
 package() {
     cd "$srcdir/MibudsControllerforLinux-$pkgver"
